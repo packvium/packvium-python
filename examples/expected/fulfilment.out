@@ -1,0 +1,25 @@
+
+order A-1001 to zone domestic, customer chose air
+  plan checked: 2 parcel(s), no issues
+  S#1  6 x coffee
+       6180 g on the scale, billed as 6180 g, 3664 minor units
+  S#2  2 x bleach
+       2380 g on the scale, billed as 3600 g, 2135 minor units
+  shipping by air: 5799 minor units
+
+order A-1002 to zone eu, customer chose air
+  moved to ground: laptop: lithium batteries do not fly with this carrier
+  plan checked: 2 parcel(s), no issues
+  M#1  1 x laptop
+       2360 g on the scale, billed as 6000 g, 2486 minor units
+  L#1  1 x monitor
+       5920 g on the scale, billed as 23625 g, 9787 minor units
+  shipping by ground: 12273 minor units
+  desk#1 goes to freight: no_compatible_container_dimensions
+
+order A-1003 to zone domestic, customer chose ground
+  on hold: below_minimum at /items/0/quantity (must be at least 1)
+
+order A-1004 to zone overseas, customer chose ground
+  plan checked: 1 parcel(s), no issues
+  on hold: no ground price for zone overseas (unavailable_zone)

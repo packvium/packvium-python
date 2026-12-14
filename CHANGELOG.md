@@ -4,6 +4,37 @@ What changed in `packvium` on PyPI, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0]
+
+Fractional numbers refused in commerce, exact integers in execution plans, and a shipped guide.
+
+### Added
+
+- **`docs/GUIDE.md`, `docs/UPGRADING.md` and `docs/ERRORS.md` ship in the package.** The guide
+  covers pricing a shipment, revising a plan and packaging that is not a rigid box.
+- **`stacking_groups` and `policy` examples,** and `objectives` now shows `maximum_volume`.
+
+### Changed
+
+- **`approve`, `approve_catalog` and `approve_policy` refuse a negative time before they
+  publish.** They used to append to the registry, or call `publish`, and then raise
+  `approved_at cannot be negative`.
+- **A number with a fractional part, or one past 2^53 − 1, in a policy predicate `value` or in
+  `request.context`** is refused with `expected an exact integer` at its path. A whole float such
+  as `2.0` reads as that integer.
+- **Zone prices are computed from the parsed integer,** not the raw document value.
+- **An execution plan refuses a coordinate or score entry that is not an exact integer** with
+  `ExecutionPlanError`. 1.12 truncated `12.7` to 12 and raised a bare `ValueError` on `"12.5"`.
+- **Building an execution plan from a malformed result names what is wrong:** a missing `position`, axis, `ticks`, `item_type` or `orientation` by its path (such
+  as `'position.y'`), and a `score` that is not a list as `score must be a list of exact
+  integers`.
+
+### Fixed
+
+- **Recommendation deltas summed with `sum()`,** whose float total changed in Python 3.12, so
+  the same evidence could report a different mean on 3.9 to 3.11. The means now add left to
+  right, as in every other language.
+
 ## [1.12.0]
 
 The money ceiling covers sums, one order for unplaced items, and faster hull and unloading

@@ -1,4 +1,4 @@
-"""Objectives: six ways to be "best", and the scenes where they disagree.
+"""Objectives: seven ways to be "best", and the scenes where they disagree.
 
 Run it:
 
@@ -10,7 +10,8 @@ different question than you meant to ask. This example builds scenes where two o
 genuinely pick different containers, so the difference is visible rather than asserted.
 
 The score is always a lexicographic vector of exact integers, never a float, and its first
-key is always `unpacked_count`: no objective will ever leave an item behind to save money.
+key is `unpacked_count`: no objective will leave an item behind to save money. The one
+exception is `maximum_volume`, which ranks the unpacked share of the volume first.
 Ratios are parts per million.
 """
 
@@ -139,10 +140,27 @@ kept = sorted(p.instance.item.id for c in result.containers for p in c.placement
 left = sorted(u.instance.item.id for u in result.unpacked)
 print("maximum_value    ", "packed:", kept, "left behind:", left)
 
-# Every objective above except the two weight-priced ones states a lower bound on its score:
+# Every objective above states a lower bound on its score:
 # no packing that obeys the request can score below it. Here the bound equals the score, so
 # no packing could leave less value behind. The status stays `best_found` rather than
 # `optimal` only because two items were left out; a result short of its bound carries the
 # gap instead (`gap_key`, `absolute_gap`, `relative_gap`).
 print("maximum_value    ", result.optimality.code, "bound:", result.optimality.to_dict()["lower_bound"],
       "score:", list(result.score))
+
+# ---------------------------------------------------------------------------------
+# `maximum_volume`: load the most cubic metres, even at the cost of more items left
+# behind. Its first key is the unpacked share of the volume, in parts per million, not
+# the unpacked count. The one crate holds either the long case or the three short ones.
+# `default` keeps the count of unpacked items lowest and leaves the long case.
+# `maximum_volume` keeps the unpacked volume lowest and leaves the three short ones.
+# ---------------------------------------------------------------------------------
+loads = [
+    Item.create("long", Dimensions.mm("200", "100", "100"), "1 kg"),
+    Item.create("short", Dimensions.mm("100", "100", "50"), "1 kg", quantity=3),
+]
+one_crate = [Container.create("crate", Dimensions.mm("200", "100", "100"), max_payload="20 kg", quantity=1)]
+for objective in ("default", "maximum_volume"):
+    outcome = Packer(PackingConfig(objective=objective, time_limit_ms=SAFETY_FUSE_MS)).pack(loads, one_crate)
+    left = sorted(u.instance.item.id for u in outcome.unpacked)
+    print(f"{objective:17s}", "left behind:", left, "score:", list(outcome.score))

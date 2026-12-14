@@ -1,0 +1,24 @@
+one order, packed four ways
+  no rules at all: cost 80
+    carton  bleach, coffee, coffee, power-bank
+  from hamburg: cost 530
+    dg-box  coffee, coffee, power-bank
+    carton  bleach
+  from munich: cost 160
+    carton  coffee, coffee, power-bank
+    carton  bleach
+  facility not stated: cost 160
+    carton  coffee, coffee, power-bank
+    carton  bleach
+
+hamburg, no dangerous-goods box in stock
+  carton only: cost 160
+    carton  coffee, coffee
+    carton  bleach
+    left behind: power-bank#1 (policy_rule, proven)
+      lithium-in-dg-box@1: requires a container tagged 'dangerous_goods', which none of the containers offered carries
+
+one carton left in stock
+  from munich: cost 80
+    carton  coffee, coffee, power-bank
+    left behind: bleach#1 (container_inventory_exhausted, inferred)

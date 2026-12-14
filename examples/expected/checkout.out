@@ -1,0 +1,14 @@
+
+a small order
+  parcel 1: small   1600 g  1 x cookbook, 2 x mug
+  cartons cost 45 cents
+
+a bigger order
+  parcel 1: large   8300 g  4 x cookbook, 2 x kettle, 6 x mug
+  parcel 2: large   2600 g  2 x kettle
+  cartons cost 280 cents
+
+an order with something oversized
+  parcel 1: small   1400 g  4 x mug
+  cartons cost 45 cents
+  floor-lamp fits none of our cartons: ship it in its own packaging

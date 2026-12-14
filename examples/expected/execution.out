@@ -1,0 +1,111 @@
+==============================================================================
+1. What the solver decided, kept apart from what a screen says
+==============================================================================
+
+  format:          packvium-execution-plan/v1
+  status:          best_found
+  containers used: 1
+  score:           [1, 1, 0, 523250, 650000]
+  utilization:     0.476750
+
+  Everything above is under `facts`. It is the solver's own answer, copied and
+  not re-derived, so a downstream system that reads only `facts` loses nothing it
+  is entitled to rely on. The score stays a vector: collapsing five axes into one
+  number is a judgement about your priorities that this document does not make.
+
+==============================================================================
+2. The step order is injected, or it is honestly absent
+==============================================================================
+
+  order: unavailable
+    printer   LWH  at (0, 0, 0)
+    toner     LHW  at (6720000, 0, 0)
+    toner     LHW  at (6720000, 1600000, 0)
+    toner     LHW  at (6720000, 3200000, 0)
+    toner     WHL  at (6720000, 4800000, 0)
+
+  Every placement is listed and not one is numbered. The engines compute a safe
+  loading order from geometry this adapter never sees, so without one it says
+  `unavailable` rather than guessing.
+
+  There is no third behaviour on purpose. Falling back to the order placements
+  happen to appear in would present an artifact of how the solver walked its
+  candidate points as an order that is safe to lift boxes in. It is not.
+
+  order: loading
+    1. toner
+    2. toner
+    3. toner
+    4. toner
+    5. printer
+
+  Hand it an order and each step is numbered. The order above is reversed on
+  purpose, to show that the sequence is the one you supplied and not one the
+  adapter re-derived behind your back.
+
+==============================================================================
+3. Every sentence names the fields it was built from
+==============================================================================
+
+  facts:        item_type='pallet-jack'
+                reason='no_compatible_container_dimensions' proof_level='proven'
+  presentation: Not packed: no_compatible_container_dimensions (proven).
+  cites:        unpacked_items[].reason, unpacked_items[].proof.level
+
+  `proven` is a claim about a search, not a summary of one: no orientation of the
+  pallet jack fits any offered crate, so nothing was tried and nothing needed to
+  be. A reason with no citation would be a sentence nobody can check, which is
+  why `cites` is part of the format rather than a convention.
+
+==============================================================================
+4. One plan, four engines, the same bytes
+==============================================================================
+
+  canonical form: 2254 bytes, first 68 of them
+    {"alternatives":[{"facts":{"alternative_index":0,"first_difference":...
+
+  Hand the same *result* to all four adapters and they emit the same bytes. That
+  is stricter than the packing contract, and it can be: a plan is derived from a
+  result, so there is nothing left to differ about.
+
+  It does not follow that four engines packing the same *request* agree. Python
+  and PHP are held to identical placements and do produce this exact form; Rust
+  and JavaScript are held to a valid answer at or above the objective floor, and
+  `examples/execution.mjs` prints another byte count here for that reason.
+  Whose packing is better is a question the plan never answers.
+
+==============================================================================
+5. The operator pins a box, and gets a second plan — never an edited one
+==============================================================================
+
+  locked: printer LWH at (0, 0, 0)
+  by id:  ["crate#1",0,0,0,"printer","LWH"]
+  The lock is read out of the plan's own placement reference. That is the only
+  reason the two can be trusted to mean the same box: there is no second address
+  format to drift. It is checked by `placement_id` alone, so a re-solve that opens
+  the same containers in another order still finds it.
+
+  preserved: True
+  the approved plan is untouched: True
+
+  A lock becomes an ordinary placement constraint, so the re-solve is the same
+  portfolio under the same independent validator. Nothing here can produce a
+  placement the engine would otherwise refuse — the strongest thing a lock can do
+  is reserve its own slot and make the search work around it.
+
+==============================================================================
+6. Two ways a lock can fail, and they are not the same kind of thing
+==============================================================================
+
+  a lock the solve cannot honour -> preserved=False, 1 lock reported back
+    printer at (99000000, 0, 0)
+  Not an exception. The operator asked for something the geometry does not allow,
+  and what they need back is a valid plan plus the news that their pin was not
+  honoured — not a stack trace and no plan at all.
+
+  a lock set that contradicts itself -> the request has no item type 'scanner' to lock
+
+  Refused before any solve runs, because no result could satisfy it. The same goes
+  for two locks whose boxes overlap. The distinction is worth keeping: the first
+  case is an answer the operator may not like, the second is a question that has
+  no answer, and reporting them the same way would hide which one happened.

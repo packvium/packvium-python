@@ -159,8 +159,8 @@ def propose_recommendation(
         baseline_values, treatment_values = paired[metric]
         deltas.append(ExpectedDelta(
             metric=metric,
-            baseline_mean=sum(baseline_values) / len(baseline_values),
-            treatment_mean=sum(treatment_values) / len(treatment_values),
+            baseline_mean=_mean(baseline_values),
+            treatment_mean=_mean(treatment_values),
         ))
     if not deltas:
         return None  # no metric both sides actually produced -- nothing to recommend from
@@ -176,11 +176,19 @@ def propose_recommendation(
     )
 
 
+def _require_approval_time(approved_at: int) -> None:
+    """Refuse an approval time the record would refuse, before anything is published: a
+    registry append cannot be taken back."""
+    if approved_at < 0:
+        raise ValueError("approved_at cannot be negative")
+
+
 def approve(recommendation: Recommendation, *, at: int, publish: Callable[[], int]) -> ApprovalRecord:
     """The only path from a `Recommendation` to an actual registry change: calls the
     caller-injected `publish` exactly once and records the version it returns. Nothing
     in `propose_recommendation` above can reach this -- a recommendation existing is
     never itself a mutation."""
+    _require_approval_time(at)
     published_version = publish()
     return ApprovalRecord(
         recommendation_id=recommendation.recommendation_id, approved_at=at, published_version=published_version,
@@ -196,6 +204,7 @@ def approve_catalog(
     effective_at: int,
 ) -> ApprovalRecord:
     """Publish an approved catalog proposal through the real append-only registry."""
+    _require_approval_time(approved_at)
     version = registry.publish(
         snapshot,
         published_at=approved_at,
@@ -218,6 +227,7 @@ def approve_policy(
     effective_at: int,
 ) -> ApprovalRecord:
     """Publish an approved policy proposal through the real append-only registry."""
+    _require_approval_time(approved_at)
     rule: PolicyRule = registry.publish(
         rule_id,
         scope=scope,
@@ -228,3 +238,13 @@ def approve_policy(
         reason=f"approved recommendation {recommendation.recommendation_id}",
     )
     return ApprovalRecord(recommendation.recommendation_id, approved_at, rule.version)
+
+
+def _mean(values: Sequence[float]) -> float:
+    """The mean, summed strictly left to right. `sum()` compensates float rounding from Python
+    3.12 on, so the same cohort gave other last bits on 3.11 and on 3.12, and every other
+    language sums left to right. O(n)."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total / len(values)

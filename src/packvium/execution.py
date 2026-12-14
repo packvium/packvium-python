@@ -65,20 +65,63 @@ def placement_reference(container_index: int, placement: Mapping[str, Any]) -> d
     instance counter that the cross-language projection drops. Position is read from
     `ticks`, never from `value`.
     """
-    try:
-        position = placement["position"]
-        return {
-            "container_index": container_index,
-            "item_type": placement["item_type"],
-            "orientation": placement["orientation"],
-            "position_ticks": {
-                axis: int(position[axis]["ticks"]) for axis in ("x", "y", "z")
-            },
-        }
-    except (KeyError, TypeError) as error:
-        raise ExecutionPlanError(
-            f"placement is missing a field the reference is built from: {error}"
-        ) from error
+    placement = _object(placement, "placement")
+    position = _object(_field(placement, "position", "position"), "position")
+    return {
+        "container_index": container_index,
+        "item_type": _field(placement, "item_type", "item_type"),
+        "orientation": _field(placement, "orientation", "orientation"),
+        "position_ticks": {
+            axis: _exact_integer(
+                _field(_object(_field(position, axis, f"position.{axis}"), f"position.{axis}"),
+                       "ticks", f"position.{axis}.ticks"),
+                f"position.{axis}.ticks",
+            )
+            for axis in ("x", "y", "z")
+        },
+    }
+
+
+def _missing(path: str) -> ExecutionPlanError:
+    """The refusal every engine gives for a field the reference is built from: its path inside
+    the placement, so `"x": null`, a missing `ticks` and a null `position` each name the field
+    that is wrong."""
+    return ExecutionPlanError(f"placement is missing a field the reference is built from: {path!r}")
+
+
+def _field(holder: Mapping[str, Any], key: str, path: str) -> Any:
+    """`holder[key]`, refused when absent. O(1)."""
+    if key not in holder:
+        raise _missing(path)
+    return holder[key]
+
+
+def _object(value: Any, path: str) -> Mapping[str, Any]:
+    """`value` when it is a JSON object; a null or any other value is missing. O(1)."""
+    if not isinstance(value, Mapping):
+        raise _missing(path)
+    return value
+
+
+def _exact_integer(value: Any, what: str) -> int:
+    """A score entry or a coordinate in ticks, refused unless it is an exact integer.
+
+    `int()` turned 12.7 into 12 and raised a bare `ValueError` on "12.5", so a malformed
+    result produced either a different reference or an unwrapped error. O(1)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ExecutionPlanError(f"{what} must be an exact integer, got {str(value)!r}")
+    return value
+
+
+def _scores(value: Any) -> list[int]:
+    """A result's or an alternative's score: absent or null reads as empty, a list as its exact
+    integers, and anything else is refused rather than iterated -- `"12"` used to read as
+    `[1, 2]` and `5` raised a bare TypeError. O(n) in the entries."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ExecutionPlanError("score must be a list of exact integers")
+    return [_exact_integer(entry, "score") for entry in value]
 
 
 def _step_reference(container_index: int, placement: Mapping[str, Any]) -> dict[str, Any]:
@@ -146,10 +189,10 @@ def _first_difference(winner: Sequence[int], loser: Sequence[int]) -> Optional[d
 
 def _alternative(index: int, winner_score: Sequence[int],
                  alternative: Mapping[str, Any]) -> dict[str, Any]:
-    difference = _first_difference(winner_score, list(alternative.get("score") or ()))
+    difference = _first_difference(winner_score, _scores(alternative.get("score")))
     facts = {
         "alternative_index": index,
-        "score": list(alternative.get("score") or ()),
+        "score": _scores(alternative.get("score")),
         "status": alternative.get("status"),
         "first_difference": difference,
     }
@@ -184,7 +227,7 @@ def build_execution_plan(
 
     orders = dict(loading_orders or {})
     containers = list(result.get("containers") or ())
-    winner_score = list(result.get("score") or ())
+    winner_score = _scores(result.get("score"))
 
     plan_containers = []
     for index, container in enumerate(containers):

@@ -2,7 +2,7 @@
 
 import pytest
 
-from packvium.commerce import evaluate_policy
+from packvium.commerce import CommerceInputError, evaluate_policy
 
 
 def decision(operator, value, context):
@@ -43,3 +43,45 @@ def test_structured_values_follow_reference_semantics(operator, value, actual, a
     result = decision(operator, value, {"x": actual})
     assert result["allowed"] is allowed
     assert (result["citation"] is None) is allowed
+
+
+PREDICATE_VALUE = "document.policy_rules[0].versions[0].predicates[0].value"
+
+
+@pytest.mark.parametrize("value,path", [
+    (2.5, PREDICATE_VALUE),
+    ([1, 2.5], PREDICATE_VALUE + "[1]"),
+    ({"b": 0.5, "a": [1.5]}, PREDICATE_VALUE + "['a'][0]"),
+    (2 ** 53, PREDICATE_VALUE),
+    (2.0 ** 53, PREDICATE_VALUE),
+])
+def test_a_predicate_number_that_is_not_an_exact_integer_is_refused(value, path):
+    with pytest.raises(CommerceInputError) as raised:
+        decision("equals", value, {"x": 1})
+    assert str(raised.value) == "{0}: expected an exact integer".format(path)
+
+
+@pytest.mark.parametrize("context,path", [
+    ({"x": 2.5}, "request.context['x']"),
+    ({"x": {"y": [0, 0.1]}}, "request.context['x']['y'][1]"),
+    ({"x": -(2 ** 53)}, "request.context['x']"),
+])
+def test_a_context_number_that_is_not_an_exact_integer_is_refused(context, path):
+    with pytest.raises(CommerceInputError) as raised:
+        decision("exists", None, context)
+    assert str(raised.value) == "{0}: expected an exact integer".format(path)
+
+
+def test_a_context_value_json_cannot_hold_is_passed_through_unchecked():
+    """Only what a JSON document can carry is walked; a set has no order to report a path in."""
+    assert decision("exists", None, {"x": {2.5}})["allowed"] is False
+
+
+@pytest.mark.parametrize("operator,value,actual", [
+    ("equals", 2.0, 2),
+    ("equals", 2, 2.0),
+    ("in", [1, 2.0], 2),
+    ("equals", {"a": [2.0]}, {"a": [2]}),
+])
+def test_a_whole_float_is_the_integer_it_spells(operator, value, actual):
+    assert decision(operator, value, {"x": actual})["allowed"] is False

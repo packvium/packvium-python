@@ -7,9 +7,10 @@ Use it to pick the smallest carton for an order, build a pallet, load a shipping
 or load a truck within its axle ratings and delivery-stop order. Every answer comes back as
 coordinates and rotations for each item, with a reason for anything that did not fit.
 
-> **Version 1.12.0 — the public API is frozen.** Field names, status codes and the
-> objective vector do not change without a major version, so any `1.x` is a safe upgrade
-> from any earlier `1.x`.
+> **Version 1.13.0: the public API is frozen.** Field names, status codes and the
+> objective vector do not change without a major version. A minor release can still refuse a
+> request an earlier one accepted, or return a different valid answer, so read
+> [docs/UPGRADING.md](https://github.com/packvium/packvium-python/blob/main/docs/UPGRADING.md) before you upgrade.
 > Read [docs/GUARANTEES.md](https://github.com/packvium/packvium-python/blob/main/docs/GUARANTEES.md) before relying on a result.
 
 ## Install
@@ -102,8 +103,18 @@ except InvalidRequestError as error:
 `reason` is one of `missing_field`, `wrong_type`, `below_minimum`, `above_maximum`,
 `negative_measure`, `invalid_unit`, `duplicate_id`, `not_allowed` or `invalid_value`.
 `FixedPlacementError` is a subclass, with code `invalid_fixed_placement` and reason
-`malformed` or `cannot_hold`. The message is the same in every Packvium engine. Branch on
-`reason` and `field`; show the message to a person.
+`malformed`, `invalid_value` (a `placement_id` that is not the entry's own, or a signed
+orientation on an item that is not a `convex_hull`) or `cannot_hold`. The message is the same
+in every Packvium engine. Branch on `reason` and `field`, and show the message to a person.
+
+A request that breaks several rules reports the first one, in a fixed order that does not
+depend on how the request was written. A field this engine does not implement yet raises
+`UnsupportedFeatureError` before any request error.
+
+The commerce API raises `packvium.commerce.CommerceInputError` for a tariff document or
+quote request that is not well formed.
+[docs/ERRORS.md](https://github.com/packvium/packvium-python/blob/main/docs/ERRORS.md)
+lists every reason, the order and how to handle each case.
 
 An unknown `objective` or `access_directions` value in a request is refused with
 reason `not_allowed` and the JSON Pointer of the bad value (direct domain model constructors
@@ -182,24 +193,124 @@ cut a start that might have won.
 
 ## Solver profiles
 
-`solver_profile` (JSON) or the matching `PackingConfig` constructor picks how hard the search
-tries:
+`solver_profile` in JSON, or the matching `PackingConfig` constructor, picks how hard the
+search tries:
 
 | Profile | What it runs |
 | --- | --- |
-| `fast` | One ordering, one solver. No runners-up. |
-| `balanced` (default) | Several solvers over several item orderings, keeping up to two runners-up. |
-| `quality` | More solvers and orderings, a beam over container choices, and exact search for small orders. Slower. |
-| `exact_small` | Bounded exact search when the order has at most `exact_item_limit` items (7, counting quantity); otherwise the same search as `balanced`. |
+| `fast` | One ordering and one solver, plus one homogeneous-block start when the order has more than one item type. |
+| `balanced` (default) | The extreme-point and layer searches over several item orderings, plus a homogeneous-block start. |
+| `quality` | More orderings, more searches (homogeneous blocks, extreme points, maximal spaces, layers), a beam over container plans, and exact search for small orders. Slower. |
+| `exact_small` | Bounded exact search when the order has at most `exact_item_limit` items (7, counting quantity). Above that, the `balanced` searches without its block start. |
 
-The JSON path and the `PackingConfig` constructors share a profile's solvers but not all of
-its defaults. A JSON request defaults to 1 second, 8 item orderings (1 under `fast`) and
-`alternatives: 3` (ranked answers, the winner included) whatever the profile.
-`PackingConfig.fast()`, `.balanced()`, `.quality()` and `.exact_small()` default to 0.2, 1, 5
-and 10 seconds; `.fast()` keeps 1 ranked answer, and `.quality()` runs 24 orderings and keeps
-5, so `"solver_profile": "quality"` in JSON searches
-less than `PackingConfig.quality()` unless you set `multi_start_orders`, `alternatives` and
-`time_limit_ms` to match. An `effort_budget` makes any of them reproducible.
+Over JSON every profile defaults to `time_limit_ms` 1000, eight orderings (one under `fast`)
+and `alternatives: 3`, the winner included. JSON `quality` also raises the candidates per item
+and the beam width to 16.
+
+The constructors set more per profile. `PackingConfig.fast()`, `.balanced()`, `.quality()`
+and `.exact_small()` default to 0.2, 1, 5 and 10 seconds. `.fast()` keeps 1 ranked answer,
+and `.quality()` runs 24 orderings and keeps 5. So `"solver_profile": "quality"` in JSON
+searches less than `PackingConfig.quality()` unless you set `multi_start_orders`,
+`alternatives` and `time_limit_ms` to match.
+
+An `effort_budget` makes any profile reproducible. The cross-engine detail is in
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/main/docs/GUIDE.md#choosing-a-solver-profile).
+
+## Pricing a shipment
+
+Packvium prices a shipment in two separate ways, with different tariff shapes. The commerce
+API answers what one parcel costs with one carrier.
+`packvium.commerce.quote(document, request)` rates it against a tariff document and returns
+every step of the charge. Here `DOCUMENT` is the tariff document defined in `commerce.py`:
+
+```python
+from packvium.commerce import quote
+
+pinned = quote(DOCUMENT, {
+    "carrier_id": "acme",
+    "service_id": "ground",
+    "tariff_version": 1,
+    "zone": "zone-a",
+    "actual_weight_g": 1200,
+    "volume_mm3": 6_000_000,
+    "requested_accessorials": ["liftgate"],
+})
+pinned["quote"]["total_minor"]  # 1258
+```
+
+A container `rate_table` answers which way of packing the order costs least to ship. Give
+each container a `RateTable` and rank by carrier charge. In `objectives.py` the roomy box
+wins, although it bills heavier, because the snug box's carrier charges a steep first bracket:
+
+```python
+from packvium import Container, Dimensions, PackingConfig
+from packvium.models import RateTable
+
+dear_per_gram = Container.create(
+    "snug", Dimensions.mm("300", "300", "300"), max_payload="20 kg",
+    rate_table=RateTable(weight_brackets_g=(6_000, 20_000), prices_minor=(2_400, 3_100)),
+)
+cheap_per_gram = Container.create(
+    "roomy", Dimensions.mm("400", "400", "400"), max_payload="20 kg",
+    rate_table=RateTable(weight_brackets_g=(6_000, 20_000), prices_minor=(900, 1_500)),
+)
+by_money = PackingConfig(
+    objective="lowest_landed_cost",
+    dimensional_weight_divisor=5000,
+    dimensional_weight_length_unit="cm",
+    dimensional_weight_weight_unit="kg",
+)
+```
+
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/main/docs/GUIDE.md#pricing-a-shipment)
+shows how the two fit together, and
+[docs/COMMERCE-API.md](https://github.com/packvium/packvium-python/blob/main/docs/COMMERCE-API.md)
+describes the tariff document and every result shape.
+
+## Packaging that is not a rigid box
+
+Three container fields change what "fits" means. The rules for each are in
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/main/docs/GUIDE.md#packaging-that-is-not-a-rigid-box).
+
+A pallet may let its load hang over the deck. Pass
+`pallet_overhang_limit=OverhangLimit(Length.mm("50"), Length.mm("50"))` to
+`Container.create`: the overhang allowed at each end, then at each side. Placements on such a
+pallet are measured from the corner of the overhang zone. With the limit above, the deck
+starts at (50, 50), and `constraints.py` packs a crate 50 mm larger than the deck at (25, 25).
+
+A container with `deformable_boundary` is a bag. `"flat_bag"` is a two-sheet mailer, and
+`"gusseted_bag"` takes `side_gusset_depth`, `bottom_gusset_depth` or both. A bag with a
+bottom gusset may stand on it with `bag_orientation="standing"`. On `Container` these are
+separate fields beside the `deformable_boundary` kind. In JSON they nest inside
+`deformable_boundary` with its `kind`, and `bag_orientation` is `orientation`.
+
+`shapes.py` uses the JSON form and shows a 25 mm gusset holding one book more than a flat
+pouch.
+
+A container with `made_to_measure` (a `MadeToMeasure`) is a packaging machine that cuts each
+box for its load. `inner_dimensions` is the largest box it can cut. `revisions.py` cuts one
+with a void-fill reserve and stocks it for a replan.
+
+## Revising a plan
+
+`packvium.revisions` records what changed after a plan was approved and derives the next
+request from it:
+
+- `root_revision(request)` starts the chain from the original request.
+- `derive_revision(parent, approved_artifact, events)` records the changes and derives the
+  request the next plan solves.
+- `apply_events(request, events)` applies events without making a revision.
+- `stock_cut_boxes` turns boxes a made-to-measure machine already cut into stock containers.
+- `verify_revision_chain(chain, artifacts)` checks the SHA-256 links and reports any edit.
+
+An event is one of `item_missing`, `container_substituted`, `placement_locked` or
+`placement_verified`, each with a `sequence` that continues the chain. `revisions.py` walks
+through a half-loaded job. The details are in
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/main/docs/GUIDE.md#revising-a-plan).
+
+The `placement_locked` event adds a fixed placement to the next request in every engine. A
+`packvium.locks` placement lock is Python-only: `resolve_with_locks` leaves the request
+unchanged and reports whether each lock was kept.
 
 ## Trucks, axles and delivery routes
 
@@ -226,17 +337,20 @@ bottom. Every one of them is executed by the test suite on each release, so none
 can quietly stop working.
 
 New here? Read `basic.py`, then `objectives.py`. Between them they cover what most
-callers need, and `checkout.py` shows the same call inside a project. `units.py` and `serialization.py` explain the two design choices that
-surprise people. `extensions.py` is last on purpose: reach for it only after the fields
-in `constraints.py` and `limits.py` have failed you.
+callers need, and `checkout.py` shows the same call inside a project. `units.py` and
+`serialization.py` explain the two design choices that surprise people. `extensions.py` is
+last on purpose: reach for it only after the fields in `constraints.py` and `limits.py` have
+failed you.
 
 | File | What it shows |
 | --- | --- |
 | [`checkout.py`](https://github.com/packvium/packvium-python/blob/main/examples/checkout.py) | A shop's checkout: a cart mapped onto a request and the parcels read back, with the cheapest cartons chosen. |
 | [`fulfilment.py`](https://github.com/packvium/packvium-python/blob/main/examples/fulfilment.py) | An order from paid to labelled: a policy rule picks the service, the order is packed under its constraints, `validate` checks the plan, and each parcel is priced from a pinned tariff. |
 | [`basic.py`](https://github.com/packvium/packvium-python/blob/main/examples/basic.py) | The smallest useful call: items in, placements out, and the three details in it that are easy to miss. |
-| [`objectives.py`](https://github.com/packvium/packvium-python/blob/main/examples/objectives.py) | Six of the seven objectives (all but `maximum_volume`) on scenes where they disagree, including the rate card that makes the heavier shipment the cheaper one, a rate card's `currency`, and the lower bound that proves the value left behind is the least possible. |
-| [`constraints.py`](https://github.com/packvium/packvium-python/blob/main/examples/constraints.py) | Upright-only, floor-only, non-stackable, top-load limits, and tags that keep two items out of the same box, plus how to read the reason an item was refused, and a crate allowed past the pallet deck by `pallet_overhang_limit`. |
+| [`objectives.py`](https://github.com/packvium/packvium-python/blob/main/examples/objectives.py) | All seven objectives on scenes where they disagree, including the rate card that makes the heavier shipment the cheaper one, a rate card's `currency`, the lower bound that proves the value left behind is the least possible, and `maximum_volume` leaving more items behind to load more volume. |
+| [`constraints.py`](https://github.com/packvium/packvium-python/blob/main/examples/constraints.py) | Upright-only, floor-only, non-stackable, top-load limits, and tags that keep two items out of the same box, plus how to read the reason an item was refused, a crate allowed past the pallet deck by `pallet_overhang_limit`, a plank held to one supporter by `ground_contact_rule`, and a floor-loading limit set by `max_stack_density`. |
+| [`stacking_groups.py`](https://github.com/packvium/packvium-python/blob/main/examples/stacking_groups.py) | Which goods may rest directly on which: `stacking_group` and `accepts_stacking_groups` keeping a drum off a glass crate, the `stacking_group_incompatible` issue `validate` reports, an unclassified item refused, and a carton in between that makes the stack legal. |
+| [`policy.py`](https://github.com/packvium/packvium-python/blob/main/examples/policy.py) | Named, versioned eligibility rules in the request's `policy`: `separate_tags` everywhere, `require_container_tag` only at one `facility`, a facility left unstated, and a refusal that cites its rule as `id@version`. |
 | [`limits.py`](https://github.com/packvium/packvium-python/blob/main/examples/limits.py) | A courier fleet: a van with a fridge unit and wheel arches as obstacles, an item cap per bike, one dangerous-goods item per van, frozen goods only in a refrigerated vehicle, and a cap on vehicles. |
 | [`units.py`](https://github.com/packvium/packvium-python/blob/main/examples/units.py) | Why there are no floats anywhere: fractional inches, exact ticks, and the one-tick difference between a fit and a refusal. |
 | [`serialization.py`](https://github.com/packvium/packvium-python/blob/main/examples/serialization.py) | The same request as JSON, the result in full, and exactly which mistakes are refused and which are silently ignored. |
@@ -245,7 +359,7 @@ in `constraints.py` and `limits.py` have failed you.
 | [`trucking.py`](https://github.com/packvium/packvium-python/blob/main/examples/trucking.py) | A three-stop delivery van within its axle ratings: loading and unloading order, what the driver can reach at each stop, and the same goods packed without a route. |
 | [`fixed_placements.py`](https://github.com/packvium/packvium-python/blob/main/examples/fixed_placements.py) | A trailer that arrives partly loaded: new pallets packed around the ones already on board, a record of what is on board that cannot be true, and a loaded pallet fixed by quoting its `placement_id`. |
 | [`rebalancing.py`](https://github.com/packvium/packvium-python/blob/main/examples/rebalancing.py) | Two pallets of very different weight evened out after packing, one validated move at a time. |
-| [`shapes.py`](https://github.com/packvium/packvium-python/blob/main/examples/shapes.py) | Items that are not their box: complementary wedges sharing one crate as `convex_hull`, two copies of one wedge that need a signed rotation such as `-L-W+H`, a cushion that compresses under load until the crush limit refuses it, and a gusseted bag that holds a layer more than a flat one. |
+| [`shapes.py`](https://github.com/packvium/packvium-python/blob/main/examples/shapes.py) | Items that are not their box: complementary wedges sharing one crate as `convex_hull`, two copies of one wedge that need a signed rotation such as `-L-W+H`, a cushion that compresses under load until the crush limit refuses it, a gusseted bag that holds a layer more than a flat one, and a pouch standing on its `bottom_gusset_depth`, with its `achieved_dimensions` in the standing frame. |
 | [`nested.py`](https://github.com/packvium/packvium-python/blob/main/examples/nested.py) | Units into cartons, cartons onto a pallet, in one call, and `level_beam_width` letting the pallet pick a dearer carton set that packs better. |
 | [`commerce.py`](https://github.com/packvium/packvium-python/blob/main/examples/commerce.py) | Rate a shipment, apply an eligibility rule, and pin a catalog version. |
 | [`execution.py`](https://github.com/packvium/packvium-python/blob/main/examples/execution.py) | Turn a result into dock instructions: solver facts kept apart from screen text, a step order that is injected or absent, and an operator lock that yields a second plan rather than editing the approved one. |
@@ -276,11 +390,11 @@ instead: `PYTHONPATH=src python3 examples/trucking.py`.
 - Every solution is re-validated by logic independent of the search. Unplaced items come
   back with a reason code. Every placement carries a `placement_id` that a fixed placement,
   a revision or a lock can quote.
-- A proof, or the distance to one. Under the `default`, `lowest_cost`, `maximum_value`,
-  `open_dimension_height` and `maximum_volume` objectives every result states
-  `optimality.lower_bound`. A complete result that attains it reports `optimal`, which
-  proves no packing obeying the request's rules scores better; any other carries the gap to
-  the bound (`gap_key`, `absolute_gap`, `relative_gap`).
+- A proof, or the distance to one. Under every built-in objective a result states
+  `optimality.lower_bound`, except for a made-to-measure container. A complete result that
+  attains it reports `optimal`, which proves no packing obeying the request's rules scores
+  better. Any other result carries the gap to the bound (`gap_key`, `absolute_gap`,
+  `relative_gap`).
 - Deterministic when you ask for it. The same request with an `effort_budget` gives the
   same result on every run and machine. A search stopped by `time_limit_ms` keeps what it
   reached, which can differ between runs; `termination` says which happened.
@@ -318,6 +432,9 @@ instead: `PYTHONPATH=src python3 examples/trucking.py`.
 | [docs/PUBLIC-API.md](https://github.com/packvium/packvium-python/blob/main/docs/PUBLIC-API.md) | Inputs, outputs and status semantics. |
 | [docs/COMMERCE-API.md](https://github.com/packvium/packvium-python/blob/main/docs/COMMERCE-API.md) | Carrier rating, eligibility rules and catalog versions. |
 | [docs/UNITS-AND-NUMERICS.md](https://github.com/packvium/packvium-python/blob/main/docs/UNITS-AND-NUMERICS.md) | Units, accepted input forms, rounding policy. |
+| [docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/main/docs/GUIDE.md) | Solver profiles, pricing, non-rigid packaging and plan revisions, by task. |
+| [docs/ERRORS.md](https://github.com/packvium/packvium-python/blob/main/docs/ERRORS.md) | The errors a malformed request gets, and how to handle them. |
+| [docs/UPGRADING.md](https://github.com/packvium/packvium-python/blob/main/docs/UPGRADING.md) | What can change for a caller in each 1.x release, and what to do. |
 
 The constraint reference and the benchmarks are at [packvium.com](https://packvium.com).
 
@@ -331,13 +448,13 @@ Pick the package for your stack; mixing them in one system is safe.
 
 | Package | Install | Source |
 | --- | --- | --- |
-| Python — [`packvium`](https://pypi.org/project/packvium/) | `pip install packvium` | [packvium-python](https://github.com/packvium/packvium-python) |
-| PHP — [`packvium/packvium`](https://packagist.org/packages/packvium/packvium) | `composer require packvium/packvium` | [packvium-php](https://github.com/packvium/packvium-php) |
-| Rust — [`packvium`](https://crates.io/crates/packvium) | `packvium = "1.12"` | [packvium-rust](https://github.com/packvium/packvium-rust) |
-| Node.js — [`@packvium/engine`](https://www.npmjs.com/package/@packvium/engine) | `npm install @packvium/engine` | [packvium-node](https://github.com/packvium/packvium-node) |
-| Browser / WebAssembly — [`@packvium/browser`](https://www.npmjs.com/package/@packvium/browser) | `npm install @packvium/browser` | [packvium-wasm](https://github.com/packvium/packvium-wasm) |
-| PHP FFI bridge — [`packvium/native-bridge`](https://packagist.org/packages/packvium/native-bridge) | `composer require packvium/native-bridge` | [packvium-php-bridge](https://github.com/packvium/packvium-php-bridge) |
-| Python native selector — `packvium-native` | from source until the native wheels ship | [packvium-python-adapter](https://github.com/packvium/packvium-python-adapter) |
+| Python: [`packvium`](https://pypi.org/project/packvium/) | `pip install packvium` | [packvium-python](https://github.com/packvium/packvium-python) |
+| PHP: [`packvium/packvium`](https://packagist.org/packages/packvium/packvium) | `composer require packvium/packvium` | [packvium-php](https://github.com/packvium/packvium-php) |
+| Rust: [`packvium`](https://crates.io/crates/packvium) | `packvium = "1.13"` | [packvium-rust](https://github.com/packvium/packvium-rust) |
+| Node.js: [`@packvium/engine`](https://www.npmjs.com/package/@packvium/engine) | `npm install @packvium/engine` | [packvium-node](https://github.com/packvium/packvium-node) |
+| Browser / WebAssembly: [`@packvium/browser`](https://www.npmjs.com/package/@packvium/browser) | `npm install @packvium/browser` | [packvium-wasm](https://github.com/packvium/packvium-wasm) |
+| PHP FFI bridge: [`packvium/native-bridge`](https://packagist.org/packages/packvium/native-bridge) | `composer require packvium/native-bridge` | [packvium-php-bridge](https://github.com/packvium/packvium-php-bridge) |
+| Python native selector: [`packvium-native`](https://pypi.org/project/packvium-native/) | `pip install 'packvium-native[native]'` | [packvium-python-adapter](https://github.com/packvium/packvium-python-adapter) |
 
 ## Contributing
 
@@ -355,7 +472,7 @@ CodeMeta form.
 @software{packvium_python,
   author  = {{Packvium contributors}},
   title   = {Packvium for Python},
-  version = {1.12.0},
+  version = {1.13.0},
   license = {MIT},
   url     = {https://packvium.com}
 }

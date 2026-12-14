@@ -1,0 +1,15 @@
+== carton ==
+   status: feasible
+   containers used: 2
+     box-l    holding 34 item(s)
+     box-s    holding 6 item(s)
+
+== pallet ==
+   status: feasible
+   containers used: 1
+     euro     holding 2 item(s)
+
+2 carton(s) travelling on 1 pallet(s)
+
+level_beam_width=1: cartons box-l, box-s (cost 300), pallet unused volume 925799 ppm
+level_beam_width=3: cartons box-l, box-l (cost 360), pallet unused volume 895930 ppm

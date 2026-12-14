@@ -14,8 +14,9 @@ way under whatever is stacked on it.
 packed a hull as its bounding box would return a plan that validates and does not
 physically fit, so the value must be asked for.
 
-The last section is a container rather than an item: a bag whose sides fold out
-(`gusseted_bag`) holds a thicker load than a flat one of the same width.
+The last two sections are containers rather than items: a bag whose sides fold out
+(`gusseted_bag`) holds a thicker load than a flat one of the same width, and a pouch with a
+bottom gusset can stand up on it.
 
 All of it is written here through `pack_from_dict`, the request contract the four engines
 share. That is deliberate: the shape fields are part of the JSON contract, so the same
@@ -211,3 +212,49 @@ def pouch(boundary: dict) -> dict:
 print("\ndeformable_boundary -- one pouch, flat and gusseted")
 summarise("flat_bag", pouch({"kind": "flat_bag"}))
 summarise("gusseted_bag, 25 mm", pouch({"kind": "gusseted_bag", "side_gusset_depth": "25"}))
+
+
+# ------------------------------------------------------------ a standing pouch
+#
+# A bottom gusset is one panel of depth K folded into the closed end of the bag. Opened, it
+# lets the pouch stand on it: `"orientation": "standing"` inside `deformable_boundary`. On the
+# Python `Container` the same two facts are the fields `bottom_gusset_depth` and
+# `bag_orientation`. Standing needs a bottom gusset, so one without it is refused.
+#
+# Standing turns the frame. The bag's length becomes the vertical axis, so the solving frame
+# is W x H x L: x across the bag's width, y through its depth, z up the bag. Two loops of film
+# bound the load: `a + b <= W + G` round the section, and `2(b + c) <= 2L + K` down the front,
+# across the bottom and up the back.
+#
+# The bottles are 150 mm tall and may only stand upright (`LWH`). Lying flat, the pouch is
+# 100 mm thick, so no rotation they allow fits, and each is refused as `rotation_restricted`.
+# Standing, the pouch is 300 mm tall. Two bottles fill its 150 mm section (50 + 100); a third
+# would need 200.
+
+def bottles(boundary: dict) -> dict:
+    return {**MM,
+            "items": [{"id": "bottle", "quantity": 3, "weight": "300 g", "allowed_rotations": ["LWH"],
+                       "dimensions": {"length": "50", "width": "50", "height": "150"}}],
+            "containers": [{"id": "pouch", "quantity": 1, "deformable_boundary": boundary,
+                            "inner_dimensions": {"length": "300", "width": "150", "height": "100"}}]}
+
+
+def measure(value: dict) -> str:
+    return value["value"]
+
+
+print("\nbottom_gusset_depth: one pouch, lying flat and standing")
+for label, boundary in (
+        ("flat, 60 mm gusset", {"kind": "gusseted_bag", "bottom_gusset_depth": "60"}),
+        ("standing, 60 mm gusset", {"kind": "gusseted_bag", "bottom_gusset_depth": "60",
+                                    "orientation": "standing"})):
+    result = pack_from_dict({**bottles(boundary), **SAFETY_FUSE})
+    reasons = sorted({unpacked["reason"] for unpacked in result["unpacked_items"]})
+    print(f"  {label:22s} {len(result['containers'])} pouch(es), "
+          f"{len(result['unpacked_items'])} refused {reasons}")
+    # `achieved_dimensions` is the parcel as it stands, in the standing frame: what a
+    # carrier measures, and what dimensional weight is billed on.
+    for container in result["containers"]:
+        achieved = container["achieved_dimensions"]
+        print(f"  {'':22s} achieved {measure(achieved['length'])} x {measure(achieved['width'])}"
+              f" x {measure(achieved['height'])} mm (across, deep, tall)")

@@ -131,14 +131,15 @@ class TestTheDocumentItself:
 # --------------------------------------------------------------------------- scalar types
 
 class TestScalarTypes:
-    @pytest.mark.parametrize("value", [True, False, 1.0, 0.5, "1", None, [], {}])
+    @pytest.mark.parametrize("value", [True, False, 0.5, float("inf"), 2.0 ** 53, "1", None, [], {}])
     def test_only_an_exact_integer_is_an_integer(self, value):
         with pytest.raises(CommerceInputError, match="expected an exact integer"):
             load_document(tariff_document(effective_at=value))
 
-    def test_a_float_that_happens_to_be_whole_is_still_not_an_integer(self):
-        with pytest.raises(CommerceInputError, match="expected an exact integer"):
-            load_document(tariff_document(minimum_charge_minor=900.0))
+    def test_a_float_that_happens_to_be_whole_reads_as_that_integer(self):
+        # JavaScript cannot tell 900.0 from 900 once the JSON is parsed, so neither can Python.
+        assert quote(tariff_document(minimum_charge_minor=900.0), SHIPMENT) == quote(
+            tariff_document(minimum_charge_minor=900), SHIPMENT)
 
     @pytest.mark.parametrize("value", [7, True, None, [], {}])
     def test_only_a_string_is_a_string(self, value):

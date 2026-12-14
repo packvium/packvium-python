@@ -19,6 +19,8 @@ below solves for real instead.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from packvium.execution import (
@@ -394,3 +396,38 @@ class TestTheAdapterCannotBecomeABypass:
         for forbidden in ("from .solvers", "from .packer", "from .validation",
                           "import solvers", "import packer", "import validation"):
             assert forbidden not in source, forbidden
+
+
+@pytest.mark.parametrize("ticks", [None, "12.5", 12.7, True])
+def test_a_coordinate_that_is_not_an_exact_integer_is_refused(ticks):
+    """A13-04: int() truncated 12.7 and raised a bare ValueError on "12.5"."""
+    placement = {"item_type": "a", "orientation": "LWH",
+                 "position": {"x": {"ticks": ticks}, "y": {"ticks": 0}, "z": {"ticks": 0}}}
+    with pytest.raises(ExecutionPlanError):
+        placement_reference(0, placement)
+
+
+@pytest.mark.parametrize("score", ["12", 5, {"a": 1}])
+def test_a_score_that_is_not_a_list_is_refused_not_iterated(score):
+    """"12" read as [1, 2] and 5 raised a bare TypeError."""
+    with pytest.raises(ExecutionPlanError, match=r"^score must be a list of exact integers$"):
+        build_execution_plan({}, {"status": "feasible", "score": score, "containers": []})
+
+
+def test_an_absent_or_null_score_reads_as_empty():
+    for result in ({"status": "feasible", "containers": []},
+                   {"status": "feasible", "score": None, "containers": []}):
+        assert build_execution_plan({}, result)["facts"]["score"] == []
+
+
+@pytest.mark.parametrize(("position", "path"), [
+    (None, "position"),
+    ({"x": None, "y": {"ticks": 0}, "z": {"ticks": 0}}, "position.x"),
+    ({"x": {"ticks": 0}, "y": {"ticks": 0}}, "position.z"),
+    ({"x": {}, "y": {"ticks": 0}, "z": {"ticks": 0}}, "position.x.ticks"),
+])
+def test_a_missing_or_null_field_names_its_path_in_the_placement(position, path):
+    """A null axis used to surface Python's own subscript error."""
+    placement = {"item_type": "a", "orientation": "LWH", "position": position}
+    with pytest.raises(ExecutionPlanError, match=f"built from: '{re.escape(path)}'$"):
+        placement_reference(0, placement)

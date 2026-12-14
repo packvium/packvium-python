@@ -62,12 +62,37 @@ def _sequence(value: Any, path: str) -> Sequence[Any]:
     return value
 
 
-def _integer(value: Any, path: str) -> int:
-    # `bool` is a subclass of `int`; a boolean where an exact integer belongs is a
-    # caller mistake, not a zero or a one. Past 2^53 - 1 JavaScript has already rounded
-    # the JSON number, so every implementation holds commerce integers to the safe ceiling.
+def exact_integer(value: Any, path: str) -> int:
+    """Read one JSON number as an exact integer, or refuse it.
+
+    `bool` is a subclass of `int`; a boolean where an exact integer belongs is a caller
+    mistake, not a zero or a one. A whole number written as a float (`2.0`) is that
+    integer, because JavaScript cannot tell `2.0` from `2` once the JSON is parsed, so
+    refusing it here would make Python the one engine that does. Past 2^53 - 1 JavaScript
+    has already rounded the JSON number, so every implementation holds commerce integers
+    to the safe ceiling.
+    """
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or abs(value) > MAX_EXACT_MAGNITUDE:
         _fail(path, "expected an exact integer")
+    return value
+
+
+def exact_value(value: Any, path: str) -> Any:
+    """A predicate value or context entry with every number in it held to `exact_integer`.
+
+    Strings, booleans and null pass through; lists and objects are walked, an object's
+    keys in code-point order so the first refusal is the same one in every engine.
+    """
+    if isinstance(value, bool) or value is None or isinstance(value, (str, bytes)):
+        return value
+    if isinstance(value, (int, float)):
+        return exact_integer(value, path)
+    if isinstance(value, Mapping):
+        return {key: exact_value(value[key], "{0}[{1!r}]".format(path, key)) for key in sorted(value)}
+    if isinstance(value, Sequence):
+        return [exact_value(entry, "{0}[{1}]".format(path, index)) for index, entry in enumerate(value)]
     return value
 
 
@@ -116,7 +141,7 @@ def _dimensions(value: Any, path: str, axes: int) -> Tuple[int, ...]:
     entries = _sequence(value, path)
     if len(entries) != axes:
         _fail(path, "expected exactly {0} axes".format(axes))
-    return tuple(_integer(entry, "{0}[{1}]".format(path, index)) for index, entry in enumerate(entries))
+    return tuple(exact_integer(entry, "{0}[{1}]".format(path, index)) for index, entry in enumerate(entries))
 
 
 # ------------------------------------------------------------------------- the document
@@ -156,8 +181,8 @@ def _load_accessorials(value: Any, path: str) -> Dict[str, AccessorialCharge]:
         permille = fields.get("permille_of_base")
         charges[accessorial_id] = _model(entry_path, lambda: AccessorialCharge(
             accessorial_id=accessorial_id,
-            flat_charge_minor=None if flat is None else _integer(flat, entry_path + ".flat_charge_minor"),
-            permille_of_base=None if permille is None else _integer(permille, entry_path + ".permille_of_base"),
+            flat_charge_minor=None if flat is None else exact_integer(flat, entry_path + ".flat_charge_minor"),
+            permille_of_base=None if permille is None else exact_integer(permille, entry_path + ".permille_of_base"),
         ))
     return charges
 
@@ -195,20 +220,22 @@ def _publish_tariff_versions(
         zones = _mapping(fields["cost_per_dimensional_kg_minor"], path + ".cost_per_dimensional_kg_minor")
         # Validated in code-point order of the zone key so the first error never depends on
         # the order a language happens to iterate the mapping in.
+        parsed = {}
         for zone in sorted(zones, key=str):
             _text(zone, path + ".cost_per_dimensional_kg_minor key")
-            _integer(zones[zone], "{0}.cost_per_dimensional_kg_minor[{1!r}]".format(path, zone))
-        costs = dict(zones)
+            parsed[zone] = exact_integer(zones[zone], "{0}.cost_per_dimensional_kg_minor[{1!r}]".format(path, zone))
+        # Insertion order is kept for the tariff itself.
+        costs = {zone: parsed[zone] for zone in zones}
         accessorials = _load_accessorials(_default(fields, "accessorials", ()), path + ".accessorials")
         _model(path, lambda: registry.publish(
             carrier_id, service_id,
-            effective_at=_integer(fields["effective_at"], path + ".effective_at"),
-            dimensional_weight_divisor=_integer(
+            effective_at=exact_integer(fields["effective_at"], path + ".effective_at"),
+            dimensional_weight_divisor=exact_integer(
                 fields["dimensional_weight_divisor"], path + ".dimensional_weight_divisor"),
             cost_per_dimensional_kg_minor=costs,
-            minimum_charge_minor=_integer(
+            minimum_charge_minor=exact_integer(
                 _default(fields, "minimum_charge_minor", 0), path + ".minimum_charge_minor"),
-            fuel_surcharge_permille=_integer(
+            fuel_surcharge_permille=exact_integer(
                 _default(fields, "fuel_surcharge_permille", 0), path + ".fuel_surcharge_permille"),
             accessorials=accessorials,
         ))
@@ -233,7 +260,7 @@ def _load_predicates(value: Any, path: str) -> List[PolicyPredicate]:
             scope=_enum(PolicyScope, fields["scope"], entry_path + ".scope"),
             field=_text(fields["field"], entry_path + ".field"),
             operator=_enum(PolicyOperator, fields["operator"], entry_path + ".operator"),
-            value=fields.get("value"),
+            value=exact_value(fields.get("value"), entry_path + ".value"),
         )))
     return predicates
 
@@ -266,8 +293,8 @@ def _publish_rule_versions(registry: PolicyRegistry, rule_id: str, value: Any, p
             scope=_enum(PolicyScope, fields["scope"], path + ".scope"),
             action=_enum(PolicyAction, fields["action"], path + ".action"),
             predicates=_load_predicates(fields["predicates"], path + ".predicates"),
-            priority=_integer(fields["priority"], path + ".priority"),
-            effective_at=_integer(fields["effective_at"], path + ".effective_at"),
+            priority=exact_integer(fields["priority"], path + ".priority"),
+            effective_at=exact_integer(fields["effective_at"], path + ".effective_at"),
             reason=_text(_default(fields, "reason", ""), path + ".reason"),
         ))
 
@@ -279,7 +306,7 @@ def _load_item(fields: Mapping[str, Any], path: str) -> ItemMaster:
     return _model(path, lambda: ItemMaster(
         id=_text(fields["id"], path + ".id"),
         dimensions_mm=_dimensions(fields["dimensions_mm"], path + ".dimensions_mm", 3),
-        weight_g=_integer(fields["weight_g"], path + ".weight_g"),
+        weight_g=exact_integer(fields["weight_g"], path + ".weight_g"),
         description=_text(_default(fields, "description", ""), path + ".description"),
     ))
 
@@ -289,8 +316,8 @@ def _load_carton(fields: Mapping[str, Any], path: str) -> CartonMaster:
     return _model(path, lambda: CartonMaster(
         id=_text(fields["id"], path + ".id"),
         inner_dimensions_mm=_dimensions(fields["inner_dimensions_mm"], path + ".inner_dimensions_mm", 3),
-        max_payload_g=_integer(fields["max_payload_g"], path + ".max_payload_g"),
-        cost_minor=_integer(_default(fields, "cost_minor", 0), path + ".cost_minor"),
+        max_payload_g=exact_integer(fields["max_payload_g"], path + ".max_payload_g"),
+        cost_minor=exact_integer(_default(fields, "cost_minor", 0), path + ".cost_minor"),
     ))
 
 
@@ -300,8 +327,8 @@ def _load_pallet(fields: Mapping[str, Any], path: str) -> PalletMaster:
     return _model(path, lambda: PalletMaster(
         id=_text(fields["id"], path + ".id"),
         deck_dimensions_mm=_dimensions(fields["deck_dimensions_mm"], path + ".deck_dimensions_mm", 2),
-        max_payload_g=_integer(fields["max_payload_g"], path + ".max_payload_g"),
-        max_stack_height_mm=None if height is None else _integer(height, path + ".max_stack_height_mm"),
+        max_payload_g=exact_integer(fields["max_payload_g"], path + ".max_payload_g"),
+        max_stack_height_mm=None if height is None else exact_integer(height, path + ".max_stack_height_mm"),
     ))
 
 
@@ -381,8 +408,8 @@ def _publish_catalog_versions(registry: CatalogRegistry, value: Any, parent: str
         _keys(fields, path, ("effective_at", "published_at", "snapshot"), ("note",))
         _model(path, lambda: registry.publish(
             _load_snapshot(fields["snapshot"], path + ".snapshot"),
-            effective_at=_integer(fields["effective_at"], path + ".effective_at"),
-            published_at=_integer(fields["published_at"], path + ".published_at"),
+            effective_at=exact_integer(fields["effective_at"], path + ".effective_at"),
+            published_at=exact_integer(fields["published_at"], path + ".published_at"),
             note=_text(_default(fields, "note", ""), path + ".note"),
         ))
 
@@ -391,10 +418,10 @@ def _publish_rollback(registry: CatalogRegistry, fields: Mapping[str, Any], path
     _keys(fields, path, ("rollback_to", "published_at"), ("effective_at", "note"))
     effective_at: Optional[int] = None
     if fields.get("effective_at") is not None:
-        effective_at = _integer(fields["effective_at"], path + ".effective_at")
+        effective_at = exact_integer(fields["effective_at"], path + ".effective_at")
     _model(path, lambda: registry.rollback(
-        _integer(fields["rollback_to"], path + ".rollback_to"),
-        published_at=_integer(fields["published_at"], path + ".published_at"),
+        exact_integer(fields["rollback_to"], path + ".rollback_to"),
+        published_at=exact_integer(fields["published_at"], path + ".published_at"),
         effective_at=effective_at,
         note=_text(_default(fields, "note", ""), path + ".note"),
     ))

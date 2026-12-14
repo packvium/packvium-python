@@ -1,0 +1,19 @@
+one bay, glass on the floor, a drum to load
+  without the rule: 1 bay(s)
+    bay 1, floor up: glass, drum
+  with the rule   : 1 bay(s)
+    bay 1, floor up: glass
+    left behind: drum#1 (container_inventory_exhausted)
+
+the first plan, checked against the rule
+  stacking_group_incompatible: drum#1 rests on glass#1
+
+the same rule, three other scenes
+  unlimited bays, with the rule: 2 bay(s)
+    bay 1, floor up: glass
+    bay 2, floor up: drum
+  glass and an unclassified pallet: 1 bay(s)
+    bay 1, floor up: pallet
+    left behind: glass#1 (container_inventory_exhausted)
+  a taller bay with a carton between: 1 bay(s)
+    bay 1, floor up: glass, carton, drum

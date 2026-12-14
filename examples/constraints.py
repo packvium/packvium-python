@@ -237,3 +237,41 @@ for label, limit in (("no limit", None), ("50 mm each way", OverhangLimit(Length
         print(f"      achieved {achieved['length']['value']} x {achieved['width']['value']} mm,"
               f" crate at ({placement['position']['x']['value']}, {placement['position']['y']['value']}),"
               f" support_ratio {placement['support_ratio']}")
+
+
+# ------------------------------------------------------------ what an item rests on
+#
+# `ground_contact_rule` says how many items an item above the floor may rest on. `single`
+# means exactly one supporter, `multiple` at least two, and `covered` puts all four base
+# corners over supporters. The default checks nothing.
+#
+# A plank spans the shelf, and two blocks fill its floor. With no rule the plank bridges
+# both blocks. Under `single` that is two supporters, so the plank moves to a shelf of its
+# own. `must_be_on_floor` on the blocks keeps the solver from laying the plank down first.
+span = [Container.create("span", Dimensions.mm("400", "100", "150"), max_payload="40 kg")]
+blocks = Item.create("block", Dimensions.mm("200", "100", "100"), "2 kg", quantity=2, must_be_on_floor=True)
+plank = Dimensions.mm("400", "100", "40")
+compare(
+    "ground_contact_rule: a plank across two blocks, then allowed one supporter",
+    [blocks, Item.create("plank", plank, "1 kg")],
+    [blocks, Item.create("plank", plank, "1 kg", ground_contact_rule="single")],
+    span,
+)
+
+
+# ------------------------------------------------------------ floor loading
+#
+# `max_stack_density` is a container rule: the weight any unit may bear through its own
+# footprint, itself included, per square metre. The tins are those of the
+# `max_stacked_items` pair above, 800 g on a 150 x 150 mm footprint (0.0225 m2). Three
+# high, the bottom tin carries 2.4 kg, which is 106.7 kg/m2. Four high it carries 3.2 kg,
+# which is 142.2 kg/m2. So a 120 kg/m2 limit stops each column at three, as the item cap
+# did, but for a reason that scales with weight rather than count.
+print("\nmax_stack_density")
+for label, density in (("no limit", None), ("120 kg per m2", "120 kg")):
+    floor = Container.create("column", Dimensions.mm("160", "160", "600"), max_payload="40 kg",
+                             max_stack_density=density)
+    outcome = Packer(PackingConfig.balanced(time_limit_ms=SAFETY_FUSE_MS)).pack(
+        [Item.create("tin", tin, "800 g", quantity=5)], [floor])
+    heights = [len(packed.placements) for packed in outcome.containers]
+    print(f"  {label + ':':16s} {len(outcome.containers)} column(s), tins per column {heights}")

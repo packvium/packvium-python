@@ -1,0 +1,12 @@
+default           ('roomy', (0, 1, 150, 875000, 250000))
+lowest_cost       ('roomy', (0, 150, 1, 875000, 250000))
+shipping_cost     ('snug', (0, 43200000000, 1, 703703, 333333))
+landed_cost       ('roomy', (0, 1500, 1, 875000, 250000))
+landed_cost*      refused: container 'roomy' bills at 12800 g, above its rate table's last bracket (2000 g); the shipment has no published price
+landed_cost EUR   1500 EUR
+landed_cost USD   refused: not_allowed /containers/0/rate_table/currency
+open_dimension    ('roomy', (0, 1600000, 1, 150, 875000))
+maximum_value     packed: ['gold', 'gold'] left behind: ['gravel', 'gravel']
+maximum_value     best_found bound: [2, 20, 1, 0, 0] score: [2, 20, 1, 0, 0]
+default           left behind: ['long'] score: [1, 1, 0, 250000, 1000000]
+maximum_volume    left behind: ['short', 'short', 'short'] score: [428572, 3, 1, 0, 0]

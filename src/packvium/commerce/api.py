@@ -18,14 +18,13 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .._canonical_json import MAX_EXACT_MAGNITUDE
 from .catalog import (
     AmbiguousCatalogReferenceError,
     CatalogVersionNotFoundError,
     NoEffectiveCatalogVersionError,
     ResolvedCatalog,
 )
-from .document import CommerceDocument, load_document
+from .document import CommerceDocument, exact_integer, exact_value, load_document
 from .errors import CommerceInputError, _Rejection
 from .policy import (
     PolicyDecision,
@@ -64,12 +63,6 @@ def _fail(path: str, message: str) -> None:
 def _request(value: Any) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         _fail("request", "expected an object")
-    return value
-
-
-def _integer(value: Any, path: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or abs(value) > MAX_EXACT_MAGNITUDE:
-        _fail(path, "expected an exact integer")
     return value
 
 
@@ -170,8 +163,8 @@ def _build_rating_request(fields: Mapping[str, Any], accessorials: Tuple[str, ..
     try:
         return RatingRequest(
             zone=_text(fields["zone"], "request.zone"),
-            actual_weight_g=_integer(fields["actual_weight_g"], "request.actual_weight_g"),
-            volume_mm3=_integer(fields["volume_mm3"], "request.volume_mm3"),
+            actual_weight_g=exact_integer(fields["actual_weight_g"], "request.actual_weight_g"),
+            volume_mm3=exact_integer(fields["volume_mm3"], "request.volume_mm3"),
             requested_accessorials=accessorials,
         )
     except ValueError as error:
@@ -182,12 +175,12 @@ def _resolve_tariff(loaded: CommerceDocument, carrier_id: str, service_id: str,
                     fields: Mapping[str, Any], pin: str):
     identity = {"carrier_id": carrier_id, "service_id": service_id}
     if pin == "tariff_version":
-        version = _integer(fields["tariff_version"], "request.tariff_version")
+        version = exact_integer(fields["tariff_version"], "request.tariff_version")
         try:
             return loaded.carriers.tariff(carrier_id, service_id, version)
         except TariffNotFoundError:
             raise _Rejection("tariff_not_found", dict(identity, tariff_version=version))
-    as_of = _integer(fields["as_of"], "request.as_of")
+    as_of = exact_integer(fields["as_of"], "request.as_of")
     try:
         loaded.carriers.versions(carrier_id, service_id)
     except TariffNotFoundError:
@@ -240,9 +233,9 @@ def evaluate_policy(document: Any, request: Any) -> Dict[str, Any]:
     _keys(fields, "request", ("scope", "context"), ("as_of", "rule_versions"))
     pin = _exactly_one(fields, "request", ("as_of", "rule_versions"))
     scope = _policy_scope(fields["scope"])
-    context = fields["context"]
-    if not isinstance(context, Mapping):
+    if not isinstance(fields["context"], Mapping):
         _fail("request.context", "expected an object")
+    context = exact_value(fields["context"], "request.context")
 
     try:
         decision = _decide(loaded.policies, scope, context, fields, pin)
@@ -261,7 +254,7 @@ def _policy_scope(value: Any) -> PolicyScope:
 def _decide(policies: PolicyRegistry, scope: PolicyScope, context: Mapping[str, Any],
             fields: Mapping[str, Any], pin: str) -> PolicyDecision:
     if pin == "as_of":
-        return policies.evaluate(scope, context, as_of=_integer(fields["as_of"], "request.as_of"))
+        return policies.evaluate(scope, context, as_of=exact_integer(fields["as_of"], "request.as_of"))
     return decide(_pinned_rules(policies, fields["rule_versions"]), scope, context)
 
 
@@ -273,7 +266,7 @@ def _pinned_rules(policies: PolicyRegistry, value: Any) -> Sequence[PolicyRule]:
         path = "request.rule_versions[{0}]".format(index)
         if isinstance(entry, (str, bytes)) or not isinstance(entry, Sequence) or len(entry) != 2:
             _fail(path, "expected a [rule_id, version] pair")
-        pins.append((_text(entry[0], path + "[0]"), _integer(entry[1], path + "[1]")))
+        pins.append((_text(entry[0], path + "[0]"), exact_integer(entry[1], path + "[1]")))
     try:
         return policies.resolve_versions(pins)
     except ValueError as error:
@@ -309,11 +302,11 @@ def catalog_version_info(document: Any, request: Any) -> Dict[str, Any]:
     fields = _request(request)
     _keys(fields, "request", ("catalog_id", "resolved_at"), ("version", "as_of"))
     catalog_id = _text(fields["catalog_id"], "request.catalog_id")
-    resolved_at = _integer(fields["resolved_at"], "request.resolved_at")
+    resolved_at = exact_integer(fields["resolved_at"], "request.resolved_at")
     if resolved_at < 0:
         _fail("request.resolved_at", "cannot be negative")
-    version = None if fields.get("version") is None else _integer(fields["version"], "request.version")
-    as_of = None if fields.get("as_of") is None else _integer(fields["as_of"], "request.as_of")
+    version = None if fields.get("version") is None else exact_integer(fields["version"], "request.version")
+    as_of = None if fields.get("as_of") is None else exact_integer(fields["as_of"], "request.as_of")
     if version is not None and as_of is not None:
         _fail("request", "expected at most one of ['version', 'as_of']")
 

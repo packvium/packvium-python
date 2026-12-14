@@ -1,0 +1,21 @@
+convex_hull -- two complementary wedges cut from one cube
+  as cuboids             feasible   2 container(s), 2 placed, 0 refused
+  as hulls               feasible   1 container(s), 2 placed, 0 refused
+
+compressible -- a cushion that yields to the load above it
+  brick 101 kg           1 container(s), unused volume 123808 ppm
+  brick 102 kg           2 container(s), unused volume 1000000 ppm
+
+convex_hull -- two copies of one wedge
+  six rotations          feasible   2 container(s), 2 placed, 0 refused
+  all 24 rotations       feasible   1 container(s), 2 placed, 0 refused
+  orientations used      LWH, -L-W+H
+
+deformable_boundary -- one pouch, flat and gusseted
+  flat_bag               best_found 1 container(s), 2 placed, 2 refused
+  gusseted_bag, 25 mm    best_found 1 container(s), 3 placed, 1 refused
+
+bottom_gusset_depth: one pouch, lying flat and standing
+  flat, 60 mm gusset     0 pouch(es), 3 refused ['rotation_restricted']
+  standing, 60 mm gusset 1 pouch(es), 1 refused ['container_inventory_exhausted']
+                         achieved 50 x 100 x 150 mm (across, deep, tall)

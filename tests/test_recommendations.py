@@ -29,7 +29,7 @@ from packvium.recommendations import (
     approve_policy,
     propose_recommendation,
 )
-from packvium.commerce.policy import PolicyOperator
+from packvium.commerce.policy import PolicyOperator, PolicyRuleNotFoundError
 from packvium.simulation import OrderRunResult, ScenarioResult, ScenarioVersionPin
 
 PIN = ScenarioVersionPin(catalog_version=1)
@@ -177,6 +177,25 @@ class TestPublishingIsASeparateExplicitAct:
             priority=10, approved_at=1_000, effective_at=2_000)
         assert record.published_version == 1
         assert record.recommendation_id == "rec-1"
+
+    def test_a_negative_approval_time_publishes_nothing(self):
+        """A registry append cannot be taken back, so the time is checked first."""
+        calls = []
+        with pytest.raises(ValueError, match="approved_at cannot be negative"):
+            approve(self._recommendation(), at=-1, publish=lambda: calls.append(1) or 7)
+        catalogs = CatalogRegistry(catalog_id="cartons")
+        with pytest.raises(ValueError, match="approved_at cannot be negative"):
+            approve_catalog(self._recommendation(), catalogs, CatalogSnapshot(),
+                            approved_at=-1, effective_at=2_000)
+        policies = PolicyRegistry()
+        with pytest.raises(ValueError, match="approved_at cannot be negative"):
+            approve_policy(
+                self._recommendation(), policies, rule_id="no-hazmat-air",
+                scope=PolicyScope.HAZMAT, action=PolicyAction.REJECT, predicates=(),
+                priority=10, approved_at=-1, effective_at=2_000)
+        assert (calls, catalogs.versions) == ([], ())
+        with pytest.raises(PolicyRuleNotFoundError):
+            policies.versions("no-hazmat-air")
 
     def test_a_proposal_is_handed_no_registry_of_its_own(self):
         """Structural, not a convention: `propose_recommendation` has no registry

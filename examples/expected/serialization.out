@@ -1,0 +1,43 @@
+status      feasible
+score       [0, 1337, 1, 743600, 560000]   <- lexicographic, exact integers, cheapest first
+solver      extreme_points:seeded_2 in <masked> ms
+containers  ['box-m']
+placed      8
+unplaced    []
+
+one placement, in full:
+{
+  "placement_id": "[\"box-m#1\",0,0,0,\"mug\",\"LWH\"]",
+  "item_id": "mug#2",
+  "item_type": "mug",
+  "position": {
+    "x": {
+      "ticks": 0,
+      "value": "0",
+      "unit": "mm"
+    },
+    "y": {
+      "ticks": 0,
+      "value": "0",
+      "unit": "mm"
+    },
+    "z": {
+      "ticks": 0,
+      "value": "0",
+      "unit": "mm"
+    }
+  },
+  "dimensions": {
+    "length": {
+      "ticks": 160 ...
+
+alternatives: 1
+   score [0, 1337, 1, 743600, 560000] first two placements [('mug#2', '0'), ('book#4', '100')]
+
+misspelled field: feasible -- accepted; the misspelling is invisible to the parser,
+                  so `keep_upright` was never applied to the mug
+unknown objective: invalid_request: /configuration/objective: must be one of ["default","lowest_cost","shipping_cost","
+fields this engine refuses by name: none
+  sending one anyway: unsupported_feature: the Python engine does not yet implement container.pallet_overhang_limit+axles;
+
+the CLI takes exactly the document above:  echo '...' | python3 -m packvium

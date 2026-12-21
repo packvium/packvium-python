@@ -23,11 +23,12 @@ from .flat_bag import DEFORMABLE_BOUNDARY_KINDS
 from .geometry import Point, Rotation, ShapeType
 from .made_to_measure import MadeToMeasure, as_triple, box_cost_minor_for
 from .models import Container, FixedPlacement, Item, RateTable
-from .request_errors import (BAG_EXCLUSIONS, InvalidRequestError, _integer, _one_of,
+from .request_errors import (BAG_EXCLUSIONS, BILLING_OBJECTIVES, billable_box, dimensional_weight_ticks, ITEM_TAG_LISTS, InvalidRequestError, _integer, _one_of,
                              _ratio, _set_beside_a_bag, _stacking_group_name, box_ticks,
                              currency_code, length_ticks, pallet_frame, pointer, pointer_join,
                              rate_table_currency, top_bracket_landed, top_bracket_landed_minor,
-                             total_money_minor, total_weight_ticks, weight_ticks)
+                             total_billed_weight, total_item_units, total_money_minor, total_weight_ticks,
+                             weight_ticks)
 
 #: (JSON name, PackingConfig attribute, floor), in `check_request`'s order.
 _CONFIGURATION_INTEGERS = (("time_limit_ms", "time_limit_ms", 1), ("alternatives", "top_k", 1),
@@ -38,7 +39,8 @@ _CONFIGURATION_INTEGERS = (("time_limit_ms", "time_limit_ms", 1), ("alternatives
                            ("max_candidate_points", "max_candidate_points", 16),
                            ("container_plan_beam_width", "container_plan_beam_width", 1),
                            ("container_plan_node_limit", "container_plan_node_limit", 1),
-                           ("dimensional_weight_divisor", "dimensional_weight_divisor", 1))
+                           ("dimensional_weight_divisor", "dimensional_weight_divisor", 1),
+                           ("seed", "seed", -MAX_EXACT_MAGNITUDE))
 _EFFORT_LIMITS = ("max_candidates_evaluated", "max_placement_attempts", "max_search_nodes",
                   "max_restarts")
 
@@ -60,10 +62,34 @@ def check_objects(items: Sequence[Item], containers: Sequence[Container], config
                        (container.tare_weight.ticks for container in containers))
     total_money_minor(sum(item.quantity for item in items),
                       (_container_money(container) for container in containers))
+    total_item_units(item.quantity for item in items)
+    _check_billed_weight(items, containers, config)
     hull_types = frozenset(item.id for item in items if item.shape_type is ShapeType.CONVEX_HULL)
     for index, placement in enumerate(fixed_placements):
         _check_fixed_placement(placement, f"fixed_placements[{index}]", pointer("fixed_placements", index),
                                hull_types)
+
+
+def _check_billed_weight(items: Sequence[Item], containers: Sequence[Container], config: PackingConfig) -> None:
+    divisor = config.dimensional_weight_divisor
+    if config.objective not in BILLING_OBJECTIVES or divisor is None:
+        return
+
+    def billed(container: Container) -> tuple[Optional[int], int]:
+        limit = container.pallet_overhang_limit
+        overhang = (0, 0) if limit is None else (limit.length.ticks, limit.width.ticks)
+        outer = container.outer_dimensions
+        box = billable_box(as_triple(container.inner_dimensions), None if outer is None else as_triple(outer),
+                           overhang)
+        return (container.quantity,
+                dimensional_weight_ticks(box, divisor, config.dimensional_weight_length_unit,
+                                         config.dimensional_weight_weight_unit)
+                + container.tare_weight.ticks)
+
+    total_billed_weight(sum(item.quantity for item in items),
+                        sum(item.weight.ticks * item.quantity for item in items),
+                        (billed(container) for container in containers),
+                        config.max_containers)
 
 
 def _container_money(container: Container) -> tuple[Optional[int], int, int]:
@@ -118,6 +144,8 @@ def _check_item(item: Item, where: str) -> None:
     accepted = pointer_join(where, "accepts_stacking_groups")
     for index, name in enumerate(_code_point_order(item.accepts_stacking_groups)):
         _stacking_group_name(name, pointer_join(accepted, index))
+    for name in ITEM_TAG_LISTS:
+        _tag_set(getattr(item, name), pointer_join(where, name))
 
 
 def _check_container(container: Container, where: str, currency: Optional[str]) -> None:
@@ -133,6 +161,7 @@ def _check_container(container: Container, where: str, currency: Optional[str]) 
     limits = pointer_join(where, "tag_limits")
     for tag in _code_point_order(container.tag_limits):
         _integer(container.tag_limits[tag], pointer_join(limits, tag), 1)
+    _tag_set(container.tags, pointer_join(where, "tags"))
     if container.rate_table is not None:
         _check_rate_table(container.rate_table, pointer_join(where, "rate_table"), currency)
     if container.deformable_boundary is not None:
@@ -235,6 +264,13 @@ def _require_unique_ids(entries: Sequence[Item] | Sequence[Container], key: str)
             raise InvalidRequestError("duplicate_id", pointer(key, index, "id"),
                                       f"repeats the id {json_spelling(entry.id)}")
         seen.add(entry.id)
+
+
+def _tag_set(tags: Iterable[Any], field: str) -> None:
+    """Each tag a string, as the JSON rule holds a tag list (F-2); walked in code-point order."""
+    for index, tag in enumerate(_code_point_order(tags)):
+        if not isinstance(tag, str):
+            raise InvalidRequestError("wrong_type", pointer_join(field, index), "must be a string")
 
 
 def _optional(value: Optional[int], field: str, minimum: int) -> None:

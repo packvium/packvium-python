@@ -60,6 +60,12 @@ def _identifier_part(value: Any) -> str:
                          for c in value) + '"'
 
 
+def json_field(raw: Mapping[str, Any], name: str, default: Any) -> Any:
+    """An optional field of a JSON object as written, with null read as absent: its default."""
+    value = raw.get(name)
+    return default if value is None else value
+
+
 def json_integer(value: Any) -> Optional[int]:
     """The integer a JSON value is, judged by value as every engine can judge it.
 
@@ -144,8 +150,29 @@ def _string(text: str) -> str:
 
 def _integer(value: int) -> str:
     if abs(value) > MAX_EXACT_MAGNITUDE:
-        raise CanonicalJsonError("number_out_of_range", f"{value} is beyond what every engine holds exactly")
+        raise CanonicalJsonError("number_out_of_range", f"{_shown(value)} is beyond what every engine holds exactly")
     return str(value)
+
+
+#: Python's default `sys.get_int_max_str_digits()`, the same 4,300 as `request_text`'s
+#: `LONGEST_EXACT_INTEGER` (not imported: this module stays free of the request layer).
+_LONGEST_WRITTEN_INTEGER = 4300
+#: The smallest magnitude described by its size: it has more than 4,300 digits.
+_DESCRIBED_FROM = 10 ** _LONGEST_WRITTEN_INTEGER
+
+
+def _shown(value: int) -> str:
+    """The integer's digits, or its size in bits past 4,300 digits.
+
+    Decided by the value, not by whether `str()` refuses, so every Python writes the same
+    message: 3.9.13 and older write any length, later ones refuse past 4,300 digits.
+    """
+    if abs(value) < _DESCRIBED_FROM:
+        try:
+            return str(value)
+        except ValueError:  # a caller lowered `sys.set_int_max_str_digits()` below the default
+            pass
+    return ("-" if value < 0 else "") + f"an integer of {value.bit_length()} bits"
 
 
 def _number(value: float) -> str:

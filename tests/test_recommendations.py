@@ -221,3 +221,15 @@ class TestTheDeltaItself:
                            supporting_order_ids=("a",), expected_deltas=(),
                            confidence=1.0, constraints=CONSTRAINTS,
                            rollback_plan=ROLLBACK)
+
+
+def test_a_recommendation_keeps_its_own_lists():
+    supporting, deltas, constraints = ["o1"], [ExpectedDelta("cost", 10.0, 8.0)], ["no rejected placement"]
+    recommendation = Recommendation("rec-1", "cheaper cartons", supporting, deltas, 1.0,  # type: ignore[arg-type]
+                                    constraints, "republish version 1")  # type: ignore[arg-type]
+    supporting.append("o2")
+    deltas.clear()
+    constraints.append("another")
+    assert recommendation.supporting_order_ids == ("o1",)
+    assert len(recommendation.expected_deltas) == 1
+    assert recommendation.constraints == ("no rejected placement",)

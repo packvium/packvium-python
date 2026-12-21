@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Set, Tuple, Type
 
-from ._canonical_json import MAX_EXACT_MAGNITUDE, json_integer, json_spelling
+from ._canonical_json import MAX_EXACT_MAGNITUDE, json_field, json_integer, json_spelling
 from ._request_error import InvalidRequestError
 from .flat_bag import BAG_ORIENTATIONS, DEFORMABLE_BOUNDARY_KINDS, GUSSETED_BAG, STANDING
 from .units import LENGTH_UNIT_CODES, WEIGHT_UNIT_CODES, Length, ParsedMeasures, Weight, _unit_key
@@ -53,6 +53,9 @@ MAX_VOLUME_TICKS3 = MAX_BOUND_SUM
 #: A weight, and every item's weight times its quantity plus the heaviest tare, fit a signed
 #: 64-bit integer, which is how Rust and PHP add a container's payload (R19-01).
 MAX_WEIGHT_TICKS = 2**63 - 1
+#: Every engine solves one instance per unit and lists each unpacked one, so the request's units
+#: in all are capped where every engine can still answer (owner decision, 2026-12-16).
+MAX_ITEM_UNITS = 1_000_000
 
 
 def pointer(*parts: Any) -> str:
@@ -175,7 +178,9 @@ _CONFIGURATION_INTEGERS = (("time_limit_ms", 1), ("alternatives", 1), ("max_cont
                            ("exact_item_limit", 1), ("multi_start_orders", 1),
                            ("max_candidates_per_item", 1), ("max_candidate_points", 16),
                            ("container_plan_beam_width", 1), ("container_plan_node_limit", 1),
-                           ("dimensional_weight_divisor", 1))
+                           ("dimensional_weight_divisor", 1),
+                           # D-5: a seed is any exact integer, so its floor is the range's own.
+                           ("seed", -MAX_EXACT_MAGNITUDE))
 _EFFORT_LIMITS = ("max_candidates_evaluated", "max_placement_attempts", "max_search_nodes",
                   "max_restarts")
 #: Every key the request schema's `configuration` declares; it sets `additionalProperties: false`.
@@ -188,6 +193,7 @@ CONFIGURATION_FIELDS = ("alternatives", "clearance", "container_plan_beam_width"
                         "solver_profile", "solvers", "time_limit_ms")
 _SIDES = ("length", "width", "height")
 #: The item fields the request schema types `boolean`, in schema order.
+ITEM_TAG_LISTS = ("tags", "incompatible_tags", "eligible_container_tags")
 ITEM_BOOLEANS = ("keep_upright", "stackable", "must_be_on_floor")
 
 
@@ -211,6 +217,8 @@ def check_request(data: Any) -> ParsedMeasures:
     _require_unique_ids(containers, "containers")
     _total_weight(items, containers, measures)
     _total_money(items, containers, unit, measures)
+    total_item_units(json_integer(json_field(item, "quantity", 1)) for item in items)
+    _total_billed_weight(request.get("configuration") or {}, items, containers, unit, measures)
     return measures
 
 
@@ -285,6 +293,8 @@ def _check_item(raw: Any, where: str, unit: str, measures: ParsedMeasures) -> No
     _optional(item, "ground_contact_rule", where, lambda v, f: _one_of(v, f, GROUND_CONTACT_RULES))
     _optional(item, "shape_type", where, lambda v, f: _one_of(v, f, SHAPE_TYPES))
     _optional(item, "hull_vertices", where, _hull_vertex_count)
+    for name in ITEM_TAG_LISTS:
+        _optional(item, name, where, _tag_list)
     for name in ITEM_BOOLEANS:
         _optional(item, name, where, _boolean)
     listed = item.get("allowed_rotations")
@@ -346,6 +356,7 @@ def _check_container(raw: Any, where: str, unit: str, measures: ParsedMeasures,
     _optional(container, "void_fill_reserve_ratio", where, _ratio)
     _optional(container, "access_directions", where, _access_directions)
     _optional(container, "tag_limits", where, _tag_limits)
+    _optional(container, "tags", where, _tag_list)
     _optional(container, "rate_table", where, lambda v, f: _rate_table(v, f, currency))
     _optional(container, "obstacles", where, lambda v, f: _obstacles(
         v, f, unit, measures, _ticks(container["inner_dimensions"], unit, measures)))
@@ -551,11 +562,103 @@ def total_weight_ticks(item_weights: Iterable[Tuple[int, int]], tares: Iterable[
                                   f"must weigh at most {MAX_WEIGHT_TICKS} ticks in all, with the heaviest tare")
 
 
+def total_item_units(quantities: Iterable[int]) -> None:
+    """The items' quantities in all against `MAX_ITEM_UNITS`, checked before any engine makes one
+    instance per unit. Stops at the first quantity that passes it, so no total is larger than
+    the ceiling plus one quantity. Shared with `request_objects`. O(items)."""
+    total = 0
+    for quantity in quantities:
+        total += quantity
+        if total > MAX_ITEM_UNITS:
+            raise InvalidRequestError("above_maximum", "/items",
+                                      f"must hold at most {MAX_ITEM_UNITS} units in all")
+
+
+#: The objectives whose score bills a container at its dimensional weight.
+BILLING_OBJECTIVES = ("shipping_cost", "lowest_landed_cost")
+
+
+def billable_box(inner: Tuple[int, int, int], outer: Optional[Tuple[int, int, int]],
+                 overhang: Tuple[int, int]) -> Tuple[int, int, int]:
+    """The largest box a carrier can measure for one container, in ticks: per axis the larger
+    of its declared outer size and its inner size, a pallet's footprint widened by twice its
+    overhang limit. A bag or a made-to-measure box never bills past it. Shared with
+    `request_objects`. O(1)."""
+    frame = (inner[0] + 2 * overhang[0], inner[1] + 2 * overhang[1], inner[2])
+    if outer is None:
+        return frame
+    return (max(outer[0], frame[0]), max(outer[1], frame[1]), max(outer[2], frame[2]))
+
+
+def dimensional_weight_ticks(box: Tuple[int, int, int], divisor: int, length_unit: str,
+                             weight_unit: str) -> int:
+    """`geometry.dimensional_weight` of a box held as ticks, rounded down the same way. O(1)."""
+    numerator = box[0] * box[1] * box[2] * Weight._MULTIPLIERS[weight_unit]
+    return numerator // (Length._MULTIPLIERS[length_unit] ** 3 * divisor)
+
+
+def total_billed_weight(item_count: int, item_weight: int,
+                        containers: Iterable[Tuple[Optional[int], int]],
+                        max_containers: Optional[int] = None) -> None:
+    """The most weight a billing score can sum, against `MAX_WEIGHT_TICKS`. Each container is
+    `(quantity or None, its billable box's dimensional weight plus its tare)`; an opened
+    container bills at most that or its tare plus what it carries, so every item's weight is
+    added once. An opened container holds at least one item, so at most `item_count` open, and
+    at most `max_containers` when the request sets one, the dearest types first, up to
+    their quantity. The bound reads only the request, so whether a request is refused never
+    depends on which packing an engine found. Shared with `request_objects`.
+    O(c log c) for c containers, O(1) extra space for the cap."""
+    remaining, total = item_count if max_containers is None else min(item_count, max_containers), item_weight
+    for quantity, billed in sorted(containers, key=lambda container: -container[1]):
+        if remaining == 0:
+            break
+        opened = remaining if quantity is None else min(quantity, remaining)
+        total += opened * billed
+        remaining -= opened
+    if total > MAX_WEIGHT_TICKS:
+        raise InvalidRequestError(
+            "above_maximum", "/containers",
+            f"must bill at most {MAX_WEIGHT_TICKS} weight ticks in all across the containers the "
+            f"items can open")
+
+
+def _total_billed_weight(configuration: Mapping[str, Any], items: list, containers: list, unit: str,
+                         measures: ParsedMeasures) -> None:
+    divisor = json_field(configuration, "dimensional_weight_divisor", None)
+    if json_field(configuration, "objective", "default") not in BILLING_OBJECTIVES or divisor is None:
+        return
+    length_unit = json_field(configuration, "dimensional_weight_length_unit", "in")
+    weight_unit = json_field(configuration, "dimensional_weight_weight_unit", "lb")
+
+    def weight(holder: Mapping[str, Any], name: str) -> int:
+        value = holder.get(name)
+        return 0 if value is None else measures.read(Weight, value, "g").ticks
+
+    def billed(container: Mapping[str, Any]) -> Tuple[Optional[int], int]:
+        outer = container.get("outer_dimensions")
+        limit = container.get("pallet_overhang_limit")
+        overhang = (0, 0) if limit is None else (measures.read(Length, limit["length"], unit).ticks,
+                                                 measures.read(Length, limit["width"], unit).ticks)
+        box = billable_box(_ticks(container["inner_dimensions"], unit, measures),
+                           None if outer is None else _ticks(outer, unit, measures), overhang)
+        quantity = container.get("quantity")
+        return (None if quantity is None else json_integer(quantity),
+                dimensional_weight_ticks(box, json_integer(divisor), length_unit, weight_unit)
+                + weight(container, "tare_weight"))
+
+    quantities = [json_integer(json_field(item, "quantity", 1)) for item in items]
+    cap = json_field(configuration, "max_containers", None)
+    total_billed_weight(sum(quantities),
+                        sum(weight(item, "weight") * quantity for item, quantity in zip(items, quantities)),
+                        (billed(container) for container in containers),
+                        None if cap is None else json_integer(cap))
+
+
 def _total_weight(items: list, containers: list, measures: ParsedMeasures) -> None:
     def ticks(holder: Mapping[str, Any], name: str) -> int:
         value = holder.get(name)
         return 0 if value is None else measures.read(Weight, value, "g").ticks
-    total_weight_ticks(((ticks(item, "weight"), int(item.get("quantity", 1))) for item in items),
+    total_weight_ticks(((ticks(item, "weight"), int(json_field(item, "quantity", 1))) for item in items),
                        (ticks(container, "tare_weight") for container in containers))
 
 
@@ -573,7 +676,7 @@ def _total_money(items: list, containers: list, unit: str, measures: ParsedMeasu
             json_integer(table.get("fuel_surcharge_permille") or 0))
         quantity = container.get("quantity")
         return (None if quantity is None else json_integer(quantity), cost, landed)
-    total_money_minor(sum(json_integer(item.get("quantity", 1)) for item in items),
+    total_money_minor(sum(json_integer(json_field(item, "quantity", 1)) for item in items),
                       (money(container) for container in containers))
 
 
@@ -593,6 +696,13 @@ def _stacking_group_name(value: Any, field: str) -> None:
 def _stacking_group_names(raw: Any, where: str) -> None:
     for index, name in enumerate(_list(raw, where)):
         _stacking_group_name(name, pointer_join(where, index))
+
+
+def _tag_list(raw: Any, where: str) -> None:
+    """A list of tags, each a string; an empty tag is a tag like any other. O(len(raw))."""
+    for index, tag in enumerate(_list(raw, where)):
+        if not isinstance(tag, str):
+            raise InvalidRequestError("wrong_type", pointer_join(where, index), "must be a string")
 
 
 def _tag_limits(raw: Any, where: str) -> None:

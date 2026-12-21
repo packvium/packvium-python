@@ -34,6 +34,7 @@ GENERATOR = ROOT / "scripts" / "generate_request_error_corpus.py"
 pytestmark = pytest.mark.skipif(not CORPUS.is_file(), reason="the corpus lives in the workspace only")
 
 _UNKNOWN_KEY = "an object has no place for a key its class does not declare"
+_INDEX_KEYED = "a dict where a list belongs; the object's constructor reads its keys, not a list"
 _COERCED = "the deserializer coerces it, so the objects it builds are a different, valid request"
 _CONSTRUCTOR_FIRST = ("two faults: a constructor refuses its own value as the object is built, "
                       "before Packer.pack walks the request in the JSON order")
@@ -100,7 +101,23 @@ NOT_OBJECTS: dict[str, str] = {
     "item-id-number": _COERCED,
     "item-quantity-text": _COERCED,
     "item-accepts-stacking-groups-not-list": _COERCED,
+    # F-2: a tag list the object holds as a set of strings.
+    "item-tags-not-list": "an Item holds its tags as a set; a number is not one",
+    "item-incompatible-tags-not-list": _AS_LETTERS,
+    "item-eligible-container-tags-not-list": _COERCED,
+    # F-10: a list field written as an object keyed "0", "1", ...; the objects take its keys.
+    "item-allowed-rotations-index-keyed-object": _INDEX_KEYED,
+    "item-tags-index-keyed-object": _INDEX_KEYED,
+    "container-access-directions-index-keyed-object": _INDEX_KEYED,
+    "items-index-keyed-object": _INDEX_KEYED,
+    "container-tags-not-list": _AS_LETTERS,
+    "item-tag-lists-before-booleans": "an Item holds its tag lists as sets; a number is not one",
+    "item-hull-vertices-before-tag-lists": "an Item's hull_vertices is a sequence of points; a number is not one",
+    "container-tag-limits-before-tags": "a Container holds its tag_limits as a mapping; a number is not one",
+    "fixed-position-negative-past-2^53": _NEGATIVE_POSITION,
     "container-access-directions-not-list": _COERCED,
+    **{f"configuration.seed={spelling}": _COERCED for spelling in (
+        "7.5", '"7"', "true", "0.5", "1e-1", "[]", "{}", "[7]", '{"value":7}', '""', "false")},
     "fixed-position-unparsable": "a Point holds integer ticks, not text",
     **{f"fixed_placements.position.{axis}={value}": _NEGATIVE_POSITION
        for axis in ("x", "y", "z") for value in ('"-1"', "-1")},
@@ -162,7 +179,7 @@ DIFFERENT_ON_PURPOSE: dict[str, str] = {
 }
 
 #: Pinned, so the skip set cannot grow without this line changing too.
-SKIPPED = 109
+SKIPPED = 132
 
 
 @dataclass(frozen=True)

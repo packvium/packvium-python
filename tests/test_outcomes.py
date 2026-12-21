@@ -11,6 +11,7 @@ same immutable events; only one of them is safe to reconstruct a past belief wit
 from __future__ import annotations
 
 import pytest
+from support import one_box_score
 
 from packvium.outcomes import (
     DuplicateEventMismatchError,
@@ -18,6 +19,7 @@ from packvium.outcomes import (
     OutcomeEventNotFoundError,
     OutcomeEventType,
     OutcomeLedger,
+    UnsupportedOutcomeFieldError,
 )
 
 SHIPPED = OutcomeEventType.ACTUAL_CARTON
@@ -154,3 +156,148 @@ class TestAnEventMustNameItsDecision:
             OutcomeEvent(event_id="e1", decision_id="", event_type=SHIPPED,
                          payload={"carton_id": "box-a", "catalog_version": 1},
                          recorded_at=100)
+
+
+class TestIdenticalContentIsComparedAfterIntegerAdmission:
+    """, D-6: the admission commerce and revisions already use decides identity."""
+
+    @staticmethod
+    def missing(quantity):
+        return OutcomeEvent(event_id="e1", decision_id="d1", event_type=OutcomeEventType.ITEM_MISSING,
+                            payload={"item_type": "cube", "quantity": quantity}, recorded_at=100)
+
+    def test_a_whole_float_is_the_integer_it_is(self):
+        ledger = OutcomeLedger()
+        first = ledger.record(self.missing(5))
+        assert ledger.record(self.missing(5.0)) is first
+        assert type(self.missing(5.0).payload["quantity"]) is int
+
+    def test_negative_zero_is_zero(self):
+        ledger = OutcomeLedger()
+        ledger.record(self.missing(0))
+        ledger.record(self.missing(-0.0))
+
+    def test_a_different_number_is_still_a_mismatch(self):
+        ledger = OutcomeLedger()
+        ledger.record(self.missing(5))
+        with pytest.raises(DuplicateEventMismatchError):
+            ledger.record(self.missing(5.5))
+
+    @pytest.mark.parametrize("quantity", [float(2 ** 53), -float(2 ** 53), 1e300, 2 ** 53, 2 ** 70])
+    def test_a_number_past_the_exact_range_is_admitted_as_given(self, quantity):
+        stored = self.missing(quantity).payload["quantity"]
+        assert stored == quantity
+        assert type(stored) is type(quantity)
+
+    def test_the_exact_range_edge_is_admitted(self):
+        assert self.missing(2 ** 53 - 1).payload["quantity"] == 2 ** 53 - 1
+
+
+def chosen(score, event_id: str = "e1", decision_id: str = "d1"):
+    return OutcomeEvent(event_id=event_id, decision_id=decision_id,
+                        event_type=OutcomeEventType.ALTERNATIVE_CHOSEN,
+                        payload={"objective_score": score}, recorded_at=0)
+
+
+class TestAnExactIntegerPastTheRangeReplaysLosslessly:
+    """A stored `alternative_chosen` event with a real score loaded at v1.13.0."""
+
+    @pytest.mark.parametrize("score", [2 ** 53, -(2 ** 53), 2 ** 53 + 1, -(2 ** 53) - 1,
+                                       3628738960000000000, 3628738960000000001, 2 ** 63 - 1])
+    def test_the_event_keeps_the_integer_exactly(self, score):
+        stored = chosen(score).payload["objective_score"]
+        assert stored == score
+        assert type(stored) is int
+
+    def test_the_real_one_box_score_is_an_event(self):
+        score = one_box_score()[1]
+        assert score == 3628738960000000000
+        assert chosen(score).payload == {"objective_score": 3628738960000000000}
+
+    def test_an_equal_repeat_is_idempotent_and_neighbours_are_different_content(self):
+        ledger = OutcomeLedger()
+        first = ledger.record(chosen(3628738960000000000))
+        assert ledger.record(chosen(3628738960000000000)) is first
+        for other in (3628738960000000001, 3628738959999999999, -3628738960000000000):
+            with pytest.raises(DuplicateEventMismatchError):
+                ledger.record(chosen(other))
+        assert ledger.events_for_decision("d1") == (first,)
+
+    def test_the_float_equal_to_the_score_is_the_same_content(self):
+        ledger = OutcomeLedger()
+        first = ledger.record(chosen(3628738960000000000))
+        assert ledger.record(chosen(3628738960000000000.0)) is first
+        assert type(first.payload["objective_score"]) is int
+        assert len(ledger.events_for_decision("d1")) == 1
+
+    def test_a_float_beside_the_score_is_different_content_and_the_ledger_is_unchanged(self):
+        ledger = OutcomeLedger()
+        first = ledger.record(chosen(3628738960000000000))
+        with pytest.raises(DuplicateEventMismatchError):
+            ledger.record(chosen(3628738960000000000.0 + 512.0))
+        assert ledger.events_for_decision("d1") == (first,)
+
+    def test_a_refused_event_leaves_the_ledger_unchanged(self):
+        ledger = OutcomeLedger()
+        kept = ledger.record(chosen(3628738960000000000, "e1"))
+        with pytest.raises(UnsupportedOutcomeFieldError):
+            OutcomeEvent(event_id="e2", decision_id="d1", event_type=OutcomeEventType.ALTERNATIVE_CHOSEN,
+                         payload={"unsupported": 1}, recorded_at=0)
+        with pytest.raises(DuplicateEventMismatchError):
+            ledger.record(chosen(3628738960000000001, "e1"))
+        assert ledger.events_for_decision("d1") == (kept,)
+        orphan = OutcomeEvent(event_id="e3", decision_id="d1", event_type=OutcomeEventType.ALTERNATIVE_CHOSEN,
+                              payload={"objective_score": 3628738960000000000}, recorded_at=0,
+                              supersedes="missing")
+        with pytest.raises(OutcomeEventNotFoundError):
+            ledger.record(orphan)
+        assert ledger.events_for_decision("d1") == (kept,)
+
+    def test_events_replay_in_recorded_order(self):
+        ledger = OutcomeLedger()
+        ids = [ledger.record(chosen(score, f"e{index}")).event_id
+               for index, score in enumerate((3628738960000000000, 5, 2 ** 53 + 1))]
+        assert [event.event_id for event in ledger.events_for_decision("d1")] == ids
+
+
+class TestAnEventKeepsItsOwnPayload:
+    def test_changing_the_callers_mapping_does_not_change_the_recorded_event(self):
+        payload = {"carton_id": "box-a", "catalog_version": 1}
+        ledger = OutcomeLedger()
+        recorded = ledger.record(OutcomeEvent(event_id="e1", decision_id="d1", event_type=SHIPPED,
+                                              payload=payload, recorded_at=100))
+        payload["carton_id"] = "box-b"
+        assert ledger.events_for_decision("d1")[0].payload["carton_id"] == "box-a"
+        with pytest.raises(TypeError):
+            recorded.payload["carton_id"] = "box-c"  # type: ignore[index]
+
+
+def test_a_stored_event_keeps_the_dict_behaviour_of_1_13():
+    # Until 1.13 the payload was a plain dict: callers serialised, copied, pickled and
+    # asdict-ed events. It is now read-only, and all four still work.
+    import copy, dataclasses, json, pickle
+    from packvium.outcomes import OutcomeEvent, OutcomeEventType
+    event = OutcomeEvent("e1", "d1", OutcomeEventType.ACTUAL_CARTON, {"carton_id": "box"}, 1)
+    assert isinstance(event.payload, dict)
+    assert json.loads(json.dumps(event.payload)) == {"carton_id": "box"}
+    assert copy.deepcopy(event) == event
+    assert copy.copy(event.payload) is event.payload
+    assert pickle.loads(pickle.dumps(event)) == event
+    assert dataclasses.asdict(event)["payload"] == {"carton_id": "box"}
+    with pytest.raises(TypeError):
+        event.payload["carton_id"] = "other"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        event.payload.update(carton_id="other")  # type: ignore[attr-defined]
+    with pytest.raises(TypeError):
+        event.payload.__init__({"carton_id": "other"})  # type: ignore[misc]
+    assert event.payload == {"carton_id": "box"}
+
+
+def test_an_event_type_read_back_as_text_is_taken_as_in_1_13():
+    from packvium.outcomes import OutcomeEvent, OutcomeEventType, UnsupportedOutcomeFieldError
+    event = OutcomeEvent("e1", "d1", "actual_carton", {"carton_id": "box"}, 1)  # type: ignore[arg-type]
+    assert event.event_type is OutcomeEventType.ACTUAL_CARTON
+    with pytest.raises(UnsupportedOutcomeFieldError):
+        OutcomeEvent("e2", "d1", "no_such_type", {}, 1)  # type: ignore[arg-type]
+    with pytest.raises(UnsupportedOutcomeFieldError, match="unsupported event type"):
+        OutcomeEvent("e3", "d1", 7, {}, 1)  # type: ignore[arg-type]

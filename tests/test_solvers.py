@@ -1730,6 +1730,57 @@ def test_late_type_neighbourhoods_weigh_one_start_together_in_the_time_slicing()
     assert frozen.slice(4).limit_ns == frozen.share(1, 4).limit_ns
 
 
+def test_the_block_start_runs_on_all_the_time_left_and_the_rest_share_what_it_leaves(monkeypatch):
+    # Br7-20 `quality` lost items on a loaded host because the lattice, alone the
+    # whole answer, got one even share of the clock and was cut inside it.
+    import packvium.solvers as solvers
+    shares = []
+    original = solvers._start_budget
+
+    def recorded(deadline, effort_budget, stats, starts_left, weight=1):
+        shares.append((starts_left, weight))
+        return original(deadline, effort_budget, stats, starts_left, weight)
+
+    monkeypatch.setattr(solvers, "_start_budget", recorded)
+    items = [Item.create("a", Dimensions.mm(10, 20, 30), quantity=6),
+             Item.create("b", Dimensions.mm(15, 15, 15), quantity=6)]
+    from packvium import Packer
+    result = Packer(PackingConfig.quality(time_limit_ms=60_000)).pack(
+        items, [Container.create("box", Dimensions.mm(100, 100, 100), quantity=1)])
+    assert not result.unpacked
+    starts_left, weight = shares[0]
+    assert weight == starts_left > 1
+    assert all(weight < starts_left for starts_left, weight in shares[1:-1])
+    assert solvers._runs_unsliced(HomogeneousBlockSolver())
+    assert not solvers._runs_unsliced(ExtremePointSolver())
+
+
+@pytest.mark.parametrize("profile", ["fast", "balanced", "quality"])
+def test_lowest_cost_opens_two_cheap_boxes_rather_than_one_dear_one(profile):
+    # The box that seats the most pieces held all eight cubes at 1000; two boxes at
+    # 100 hold them too. The greedy plan is built both ways and the cheaper kept.
+    from packvium import Packer
+    config = getattr(PackingConfig, profile)(objective="lowest_cost", time_limit_ms=60_000,
+                                             effort_budget=EffortBudget(max_candidates_evaluated=1_000_000))
+    result = Packer(config).pack(
+        [Item.create("cube", Dimensions.mm(100, 100, 100), quantity=8)],
+        [Container.create("dear", Dimensions.mm(200, 200, 200), cost_minor=1000),
+         Container.create("cheap", Dimensions.mm(200, 200, 100), cost_minor=100)])
+    assert not result.unpacked
+    assert [packed.container.id for packed in result.containers] == ["cheap", "cheap"]
+
+
+def test_the_projected_cost_plan_is_tried_only_where_it_could_cost_less():
+    import packvium.solvers as solvers
+    dear = Container.create("dear", Dimensions.mm(200, 200, 200), cost_minor=1000)
+    cheap = Container.create("cheap", Dimensions.mm(200, 200, 100), cost_minor=100)
+    alike = Container.create("alike", Dimensions.mm(200, 200, 100), cost_minor=1000)
+    opened = [PackedContainer(dear, 1, ())]
+    assert solvers._projected_cost_can_beat(opened, [dear, cheap])
+    assert not solvers._projected_cost_can_beat(opened, [dear, alike])
+    assert not solvers._projected_cost_can_beat([PackedContainer(cheap, 1, ())], [dear, cheap])
+
+
 def test_subtract_all_pinhole_corner_swallow_and_swiss_cheese_cap():
     """Pathological space carving:
     - Miss preserves exact `Space` object identity;
@@ -1775,3 +1826,24 @@ def test_subtract_all_pinhole_corner_swallow_and_swiss_cheese_cap():
             if i != j:
                 assert not b.box.contains(ba)
 
+
+
+def test_a_projected_cost_plan_cut_short_by_a_limit_is_never_kept(monkeypatch):
+    # The second greedy plan is kept only when it ran to the end; one a limit stopped
+    # could look cheaper for having packed less, so the first plan stands.
+    from packvium import Packer
+    from packvium.solvers import SolverOrchestrator as owner
+    original = owner._greedy_plan
+
+    def stopped_when_projected(self, *args):
+        plan = original(self, *args)
+        return (*plan[:3], True, *plan[4:]) if args[-1] else plan
+
+    monkeypatch.setattr(owner, "_greedy_plan", stopped_when_projected)
+    config = PackingConfig.fast(objective="lowest_cost", time_limit_ms=60_000,
+                                effort_budget=EffortBudget(max_candidates_evaluated=1_000_000))
+    result = Packer(config).pack(
+        [Item.create("cube", Dimensions.mm(100, 100, 100), quantity=8)],
+        [Container.create("dear", Dimensions.mm(200, 200, 200), cost_minor=1000),
+         Container.create("cheap", Dimensions.mm(200, 200, 100), cost_minor=100)])
+    assert [packed.container.id for packed in result.containers] == ["dear"]

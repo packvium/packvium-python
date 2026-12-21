@@ -18,6 +18,10 @@ are described in [PUBLIC-API.md](PUBLIC-API.md).
 There is also a third case. `unsupported_feature` means the request uses a field this engine
 does not implement yet. It has its own error type and code.
 
+A request that an earlier release packed can be refused by a later one.
+[UPGRADING.md](UPGRADING.md) names each such change by release, and says whether the input was
+never supported or is a numeric guard added on purpose.
+
 ## The error object
 
 | | Python | PHP | Rust | JavaScript |
@@ -59,6 +63,9 @@ and `field` in code.
 | `missing_field` | `is required` | `/items/0/dimensions/height` |
 | `wrong_type` | `must be an integer` (or a number, a boolean, an object, a list, a string, a measure) | `/items/0/quantity` |
 | `below_minimum` | `must be at least 1` | `/configuration/max_containers` |
+| `below_minimum` | `must be at least -9007199254740991`, for a seed below `-(2^53 - 1)`: the seed is the one configuration integer that may be negative | `/configuration/seed` |
+| `above_maximum` | `must be at most 9007199254740991`, for any integer field written past `2^53 - 1`, the seed included, and a literal of any length | `/configuration/seed` |
+| `wrong_type` | `must be an integer`, for a seed written as a fraction (`7.5`), a string (`"7"`) or a boolean. Python, PHP and JavaScript accepted these until 1.13 (Python and PHP read them as 7, 7 and 1). `7.0` is the integer 7. To move a seed that is now past the range, see "Moving a seed into the range" in `docs/UPGRADING.md` | `/configuration/seed` |
 | `above_maximum` | `must be at most 1` | `/items/0/minimum_support_ratio` |
 | `above_maximum` | `must be at most 9007199254740991 ticks`, for any length past `2^53 - 1` ticks, about 563,000 km | `/containers/0/inner_dimensions/length` |
 | `above_maximum` | `must enclose at most 10^30 cubic ticks`, for a box past about 244 million cubic metres | `/containers/0/inner_dimensions` |
@@ -66,6 +73,8 @@ and `field` in code.
 | `above_maximum` | `must weigh at most 9223372036854775807 ticks in all, with the heaviest tare`, when every item's weight times its quantity, plus the heaviest container tare, passes `2^63 - 1` ticks | `/items` |
 | `above_maximum` | `must price its top bracket at most 9007199254740991 minor units with the fuel surcharge`, when a rate table's highest price or its minimum charge, plus the fuel surcharge on it, passes `2^53 - 1` | `/containers/0/rate_table` |
 | `above_maximum` | `must cost at most 9007199254740991 minor units in all across the containers the items can open`, or `must bill at most ...` for the rate tables' landed top brackets. This applies when the dearest containers the request can open (as many as it has items, each type up to its `quantity`) sum past `2^53 - 1`. A made-to-measure container counts at its largest box | `/containers` |
+| `above_maximum` | `must hold at most 1000000 units in all`, when the items' quantities sum past one million. Every engine solves one instance per unit and lists each unpacked one, so this is checked before any solve. 1.13 admitted any total; a total of a million or less is what was measured as answered (1.14, see `docs/UPGRADING.md`) | `/items` |
+| `above_maximum` | `must bill at most 9223372036854775807 weight ticks in all across the containers the items can open`, under `shipping_cost` or `lowest_landed_cost` with a `dimensional_weight_divisor`. It applies when the items' weight plus, for the dearest containers the request can open, each one's largest billable dimensional weight and its tare sum past `2^63 - 1` ticks. Boxes opened are at most the item count and at most `configuration.max_containers` when it is set, so a lower limit or a smaller stated `quantity` admits the request (1.14, see `docs/UPGRADING.md`) | `/containers` |
 | `above_maximum` | `must have at most 32 vertices`, for a `hull_vertices` list of 33 or more points. It is read before any vertex, so it wins over a bad coordinate | `/items/0/hull_vertices` |
 | `invalid_value` | `must be written as a string past 9007199254740991`, for a weight written as a JSON number past `2^53 - 1`, which JavaScript has already rounded before it reads it | `/items/0/weight` |
 | `negative_measure` | `cannot be negative` | `/containers/0/inner_dimensions/width` |
@@ -77,6 +86,7 @@ and `field` in code.
 | `invalid_value` | `must be positive` or `exceeds inner_dimensions width`, for a gusseted bag's `side_gusset_depth` that is zero ticks once read, or deeper than the bag is wide (1.10) | `/containers/0/deformable_boundary/side_gusset_depth` |
 | `not_allowed` | `cannot be combined with made_to_measure`, for `outer_dimensions` on a made-to-measure container | `/containers/0/outer_dimensions` |
 | `invalid_value` | `must not be empty`, for an empty stacking group name | `/items/0/accepts_stacking_groups/1` |
+| `wrong_type` | `must be a list` for a tag list that is not one, and `must be a string` for an entry that is not a string, in `items[].tags`, `items[].incompatible_tags`, `items[].eligible_container_tags` and `containers[].tags`. An empty string is a tag. The request schema has always typed these as arrays of strings; 1.13 packed some other values in some engines (1.14, see `docs/UPGRADING.md`) | `/items/0/tags/1` |
 | `invalid_value` | `must be positive`, for a side of an item, a container (inner or outer) or an obstacle that is zero ticks once read. `"0"` and `"0.00001"` mm both count | `/items/0/dimensions/width` |
 | `invalid_value` | `lies outside inner_dimensions`, for an obstacle, or one of its `additional_boxes`, that does not fit inside its container | `/containers/0/obstacles/0/additional_boxes/1` |
 | `invalid_value` | `must be positive`, `exceeds inner_dimensions` or `does not divide inner_dimensions minus minimum`, for a made-to-measure axis | `/containers/0/made_to_measure/increment/width` |
@@ -172,9 +182,11 @@ Every engine reports the first broken rule, in one fixed order:
 5. `configuration`: an unknown key first, then each field's value, with
    `require_placement_coordinates` just before `effort_budget`.
 6. Each item in list order. Within an item, its fields in a fixed order: `id` before
-   `quantity`, and the three booleans last, in schema order.
+   `quantity`, the tag lists (`tags`, `incompatible_tags`, `eligible_container_tags`) after
+   `hull_vertices`, and the three booleans last, in schema order.
 7. Repeated item ids, once every item is well formed, naming the later of the two.
-8. Each container, in the same way. Two parts of a container have an order of their own:
+8. Each container, in the same way, its `tags` straight after `tag_limits`. Two parts of a
+   container have an order of their own:
    - A `rate_table`'s `currency` comes after the table's integers: its own type and shape
      first, then a missing request currency, then a different one.
    - A `deformable_boundary` reads top to bottom (1.10): its type, a missing `kind`, `kind`,
@@ -183,7 +195,10 @@ Every engine reports the first broken rule, in one fixed order:
      its measure rules, `must be positive` and `exceeds inner_dimensions width`, all before the
      container fields a bag refuses.
 9. Repeated container ids.
-10. Fixed placements.
+10. The request's totals: weight in all with the heaviest tare, then money across the
+    containers the items can open, then units in all, then the weight a billing objective can
+    sum (1.14).
+11. Fixed placements.
 
 This order does not depend on the order the request was written in.
 
@@ -261,7 +276,7 @@ unknown item or container type, a collision, too much weight, or a flat bag past
   `fixed_placements[<i>].orientation: a signed rotation code requires shape_type convex_hull`.
 - A `placement_id` is not the entry's own. The entry's own id is the canonical JSON of
   `["<container_type>#<container_instance>", x, y, z, "<item_type>", "<orientation>"]`, with
-  the position in ticks and instance 1 when absent. The same array written with spaces is a
+  the position in ticks and instance 1 when absent or null. The same array written with spaces is a
   different string. The field is `/fixed_placements/<i>/placement_id`, and the detail is
   `fixed_placements[<i>].placement_id must be <the entry's id>`, quoting the id by its
   canonical JSON as every refusal quotes a value:

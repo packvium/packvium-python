@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 from ._compat import dataclass
+from ._read_only import ReadOnlyDict
 from typing import Mapping, Optional, Sequence
 
 __all__ = [
@@ -49,7 +50,13 @@ class InconsistentAxesError(ParetoReportError):
 
 
 class NonFiniteMetricError(ParetoReportError):
-    """A metric is `NaN`, which cannot take part in a dominance comparison.
+    """A metric is `NaN` or not a number, and so cannot take part in a dominance comparison
+    every engine makes alike.
+
+    There is no range refusal. Every finite metric, an integer or a float of any magnitude, is
+    admitted and compared by its exact mathematical value, so `float(2**53)` is less than the
+    integer `2**53 + 1` and `float(2**60)` equals the integer `2**60` (the owner's
+    decision of 2026-12-19, which replaces the range part of D-6).
 
     Dominance is decided by `>` and `<`, and **both are false for `NaN`** -- so an axis
     carrying one sets neither `better` nor `worse` and is silently counted as *equal*.
@@ -67,6 +74,9 @@ class NonFiniteMetricError(ParetoReportError):
     infinite cost gets exactly the dominance answer they mean, so refusing those would break
     a reasonable use for the sake of a tidier rule. `NaN` is refused because it is not a
     value; infinities are kept because they are.
+    
+    A metric that is not a number at all (a string, `None`, a bool) is refused here too, with
+    the same class, rather than surfacing as a `TypeError` from the comparison.
     """
 
 
@@ -77,7 +87,12 @@ def _refuse_nan(metrics: Mapping[str, float], where: str) -> None:
     candidate carried the bad value -- an evaluator producing `NaN` is a bug upstream of this
     module, and a message that does not point at it just moves the search.
     """
-    for axis, value in metrics.items():
+    # Axes in code-point order, so the axis named is the same however the mapping was built
+    # and in every engine.
+    for axis in sorted(metrics):
+        value = metrics[axis]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise NonFiniteMetricError(f"{where}: metric {axis!r} is not a number")
         if isinstance(value, float) and math.isnan(value):
             raise NonFiniteMetricError(f"{where}: metric {axis!r} is NaN and cannot be compared")
 
@@ -101,6 +116,7 @@ class CandidateResult:
         # so `generate_report` and `_pareto_frontier` inherit the guarantee without paying
         # for it once per pair.
         _refuse_nan(self.metrics, f"{self.engine} on profile {self.profile}")
+        object.__setattr__(self, "metrics", ReadOnlyDict(self.metrics))
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +131,9 @@ class ProfileReport:
     winner: Optional[str] = None
 
     def __post_init__(self) -> None:
+        # A caller's list is copied, so changing it later cannot change this value.
+        object.__setattr__(self, "pareto_optimal", tuple(self.pareto_optimal))
+        object.__setattr__(self, "dominated", tuple(self.dominated))
         if not self.profile:
             raise ValueError("profile is required")
         if self.winner is not None and self.winner not in self.pareto_optimal:

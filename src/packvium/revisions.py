@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ._canonical_json import CanonicalJsonError, MAX_EXACT_MAGNITUDE, canonical_json, json_integer, json_spelling
 from ._compat import dataclass
@@ -172,7 +172,7 @@ def stock_cut_boxes(request: Mapping[str, Any], approved_artifact: Mapping[str, 
         if not isinstance(entry, dict) or entry.get("container_type") not in machines:
             continue
         machine_id = entry["container_type"]
-        instance = json_integer(entry.get("container_instance", 1))
+        instance = 1 if entry.get("container_instance") is None else json_integer(entry["container_instance"])
         stock_id = f"{machine_id}@{revision}#{instance}"
         if stock_id not in named:
             if cuts is None:
@@ -374,6 +374,19 @@ def _document(number: int, parent: Optional[str], approved: Optional[Dict[str, A
         "events": events,
         "request": request,
     }
+
+
+def admitted_events(document: Any) -> List[Tuple[int, Mapping[str, Any]]]:
+    """A revision's events with their admitted sequences, after the reader's own checks.
+
+    Refuses as the reader refuses: `invalid_revision` when the document is not a revision, then
+    `invalid_event` for the first event whose shape no revision may carry. Not exported: it is
+    the guard `revision_outcomes` shares with this module. O(e) for e events."""
+    _require_revision(document)
+    hulls = _hull_types(document["request"])
+    for raw in document["events"]:
+        _require_shape(raw, hulls)
+    return [(json_integer(raw["sequence"]), raw) for raw in document["events"]]
 
 
 def _require_revision(document: Any) -> None:
@@ -584,8 +597,11 @@ class _PlacementIndex:
 
 def _identity(entry: Mapping[str, Any]) -> Dict[str, Any]:
     """What makes two fixed entries one box: everything but `placement_id`, which only restates
-    the container and position (1.10), with the default instance spelled out."""
-    return {"container_instance": 1, **{key: value for key, value in entry.items() if key != "placement_id"}}
+    the container and position (1.10), with the default instance spelled out. A null instance or
+    position is the default, so it is left out like an absent one."""
+    return {"container_instance": 1, **{key: value for key, value in entry.items()
+                                        if key != "placement_id"
+                                        and not (key in ("container_instance", "position") and value is None)}}
 
 
 _APPLY = {

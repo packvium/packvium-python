@@ -4,6 +4,26 @@ What changed in `packvium` on PyPI, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0]
+
+Numeric guards, one reading of every request, and cheaper `lowest_cost` answers.
+
+### Changed
+
+- **Refused before any solve:** a seed outside plus or minus 2^53 − 1 (also as
+  `PackingConfig(seed=...)`), more than 1,000,000 units in all, and a billing objective whose
+  boxes could bill past 2^63 − 1 ticks. `docs/UPGRADING.md` says what to send instead.
+- **`lowest_cost` keeps the cheaper of two greedy plans,** so two cheap boxes can replace one
+  dear one.
+- **`validate` reports `policy_rule_broken`** for a result that breaks the request's policy.
+- **`CandidateResult.metrics` and `OutcomeEvent.payload` are read-only `dict`s;** a non-number
+  metric raises `NonFiniteMetricError` at construction.
+
+### Fixed
+
+- `"quantity": null` is 1, a 5,000-digit integer is `above_maximum`, and `import packvium` no
+  longer loads `concurrent.futures.process`.
+
 ## [1.13.0]
 
 Fractional numbers refused in commerce, exact integers in execution plans, and a shipped guide.

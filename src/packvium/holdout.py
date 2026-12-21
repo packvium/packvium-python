@@ -104,6 +104,8 @@ class ValidationVerdict:
     codes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        # A caller's list is copied, so changing it later cannot change this value.
+        object.__setattr__(self, "codes", tuple(self.codes))
         if self.valid and self.codes:
             raise ValueError("a valid verdict cannot carry rejection codes")
         if not self.valid and not self.codes:
@@ -158,6 +160,10 @@ class DecisionOutcome:
     baseline_realised_risk: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        # A caller's list is copied, so changing it later cannot change this value.
+        object.__setattr__(self, "baseline_codes", tuple(self.baseline_codes))
+        object.__setattr__(self, "treatment_codes", tuple(self.treatment_codes))
+        object.__setattr__(self, "baseline_realised_risk", tuple(self.baseline_realised_risk))
         if not self.decision_id:
             raise ValueError("decision_id is required")
         if self.verdict not in (IMPROVED, REGRESSED, TRADED_OFF, UNPACKABLE):
@@ -183,6 +189,12 @@ class HoldoutEvaluation:
     training_decision_ids: tuple[str, ...]
     holdout_decision_ids: tuple[str, ...]
     decisions: tuple[DecisionOutcome, ...] = ()
+
+    def __post_init__(self) -> None:
+        # A caller's list is copied, so changing it later cannot change this value.
+        object.__setattr__(self, "training_decision_ids", tuple(self.training_decision_ids))
+        object.__setattr__(self, "holdout_decision_ids", tuple(self.holdout_decision_ids))
+        object.__setattr__(self, "decisions", tuple(self.decisions))
 
     @property
     def improved(self) -> int:

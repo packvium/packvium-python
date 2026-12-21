@@ -36,7 +36,7 @@ FACADE = 7
 COMMERCE = -1
 
 TIERS: dict[str, int] = {
-    **dict.fromkeys(("_compat", "_canonical_json", "_request_error", "orientations", "trace",
+    **dict.fromkeys(("_compat", "_canonical_json", "_read_only", "_request_error", "orientations", "trace",
                      "spatial_index"), INFRASTRUCTURE),
     "units": UNITS,
     **dict.fromkeys(("geometry", "compression", "flat_bag", "hull", "models", "centre_of_mass",
@@ -50,7 +50,7 @@ TIERS: dict[str, int] = {
                      "validation", "result_validation", "fixed_placements", "policy", "rebalance",
                      "request_errors", "request_objects"), ALGORITHMS),
     "packer": PACKER,
-    **dict.fromkeys(("serialization", "nested", "locks", "__main__", "artifacts", "execution",
+    **dict.fromkeys(("serialization", "request_text", "nested", "locks", "__main__", "artifacts", "execution",
                      "artifact_exports", "revisions", "revision_outcomes"), SERIALIZATION),
     **dict.fromkeys(("recommendations", "simulation", "holdout", "pareto"), ADAPTERS),
     "__init__": FACADE,

@@ -414,6 +414,42 @@ def test_null_obstacle_additional_boxes_packs_as_an_empty_list():
     assert result == expected
 
 
+@pytest.mark.parametrize("owner, name", [
+    ("items", "quantity"), ("containers", "quantity"), ("items", "tags"), ("items", "incompatible_tags"),
+    ("items", "eligible_container_tags"), ("containers", "tags")])
+def test_a_null_quantity_or_tag_list_packs_as_if_it_were_absent(owner, name):
+    """F-3: `null` for an optional field is its default, so packing reads it as the request that
+    leaves the field out."""
+    data = request()
+    data[owner][0][name] = None
+    absent = copy.deepcopy(data)
+    del absent[owner][0][name]
+    result = pack_from_dict(data)
+    expected = pack_from_dict(absent)
+    result["algorithm"]["duration_ms"] = expected["algorithm"]["duration_ms"]
+    assert result == expected
+
+
+@pytest.mark.parametrize("owner, name", [
+    ("items", "tags"), ("items", "incompatible_tags"), ("items", "eligible_container_tags"),
+    ("containers", "tags")])
+@pytest.mark.parametrize("value, at, detail", [
+    (5, "", "must be a list"), ("tag", "", "must be a list"), ({"0": "tag"}, "", "must be a list"),
+    (["tag", 1], "/1", "must be a string"), ([None], "/0", "must be a string")])
+def test_a_tag_list_is_a_list_of_strings(owner, name, value, at, detail):
+    """F-2: a tag list that is not a list, or holds something other than a string, is refused at
+    its own pointer, before the item's booleans."""
+    error = refusal(lambda d: d[owner][0].update({name: value, "stackable": 3}))
+    assert (error.reason, error.field, error.detail) == ("wrong_type", f"/{owner}/0/{name}{at}", detail)
+
+
+def test_an_empty_tag_is_a_tag():
+    data = request()
+    data["items"][0].update(tags=["", ""], incompatible_tags=[""], eligible_container_tags=[""])
+    data["containers"][0]["tags"] = [""]
+    check_request(data)
+
+
 def hull_item(vertices: object) -> dict:
     return {"id": "hull", "dimensions": {"length": "100", "width": "100", "height": "100"},
             "shape_type": "convex_hull", "hull_vertices": vertices}

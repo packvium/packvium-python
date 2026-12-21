@@ -13,7 +13,7 @@ from .geometry import AxisAlignedBox, Dimensions, Point, Rotation, ShapeType
 from .models import Axle, Container, FixedPlacement, Item, Obstacle, RateTable
 from .made_to_measure import MadeToMeasure
 from .pallet_overhang import OverhangLimit
-from ._canonical_json import json_integer
+from ._canonical_json import json_field, json_integer
 from .extensions import ExtensionRegistry
 from .fixed_placements import hull_item_types, require_fixed_placement_shapes
 from ._request_error import ObjectRefusal
@@ -67,8 +67,7 @@ def _hull_vertices(raw, unit: str) -> "tuple[tuple[int, int, int], ...] | None":
 def _flag(raw: Mapping[str, Any], name: str, default: bool) -> Any:
     """A boolean field as written, null or absent read as its default. Never cast: the model
     refuses a value that is not a boolean, where `bool("no")` would read it as yes."""
-    value = raw.get(name)
-    return default if value is None else value
+    return json_field(raw, name, default)
 
 
 def _or_fresh(measures: Optional[ParsedMeasures]) -> ParsedMeasures:
@@ -87,7 +86,7 @@ def _item(raw: dict, unit: str, measures: Optional[ParsedMeasures] = None) -> It
     return Item(
         id=str(raw["id"]), dimensions=_dimensions(raw["dimensions"], unit, measures),
         weight=measures.read(Weight, raw.get("weight", 0), "g"),
-        quantity=int(raw.get("quantity", 1)), allowed_rotations=rotations, keep_upright=_flag(raw, "keep_upright", False),
+        quantity=int(json_field(raw, "quantity", 1)), allowed_rotations=rotations, keep_upright=_flag(raw, "keep_upright", False),
         stackable=_flag(raw, "stackable", True), must_be_on_floor=_flag(raw, "must_be_on_floor", False),
         max_top_load=None if raw.get("max_top_load") is None else measures.read(Weight, raw["max_top_load"], "g"),
         max_stacked_items=raw.get("max_stacked_items"),
@@ -101,7 +100,7 @@ def _item(raw: dict, unit: str, measures: Optional[ParsedMeasures] = None) -> It
         shape_type=ShapeType(raw.get("shape_type", ShapeType.RIGID_CUBOID.value)),
         hull_vertices=_hull_vertices(raw.get("hull_vertices"), unit),
         compression_ratio_ppm=(None if raw.get("compression_ratio") is None
-                               else ratio_to_ppm(float(raw["compression_ratio"]))),
+                               else ratio_to_ppm(raw["compression_ratio"])),
         max_compression_pressure_kpa=raw.get("max_compression_pressure_kpa"),
         stacking_group=raw.get("stacking_group"),
         accepts_stacking_groups=frozenset(raw.get("accepts_stacking_groups") or ()),
@@ -127,9 +126,10 @@ def _fixed_placements(raw: object, unit: str, items: object) -> list[FixedPlacem
         FixedPlacement(
             item_id=entry["item_type"],
             container_id=entry["container_type"],
-            position=Point(*_point_ticks(entry.get("position", {}), unit)),
+            position=Point(*_point_ticks({} if entry.get("position") is None else entry["position"], unit)),
             rotation=Rotation(entry["orientation"]),
-            container_instance=json_integer(entry.get("container_instance", 1)),
+            container_instance=1 if entry.get("container_instance") is None
+            else json_integer(entry["container_instance"]),
             placement_id=entry.get("placement_id"),
         )
         for entry in require_fixed_placement_shapes(raw, unit, hull_item_types(items))

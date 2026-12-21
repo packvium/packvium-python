@@ -4,10 +4,220 @@ Task-oriented notes that apply to every Packvium package. Each section shows the
 request, which every engine reads the same way, and names the per-language entry points.
 [PUBLIC-API.md](PUBLIC-API.md) is the full reference for every field mentioned here.
 
+- [Common questions](#common-questions)
 - [Choosing a solver profile](#choosing-a-solver-profile)
 - [Pricing a shipment](#pricing-a-shipment)
 - [Packaging that is not a rigid box](#packaging-that-is-not-a-rigid-box)
 - [Revising a plan](#revising-a-plan)
+
+## Common questions
+
+Short answers to the questions asked most often of packing libraries. Each request below runs
+unchanged in every package. Each answer lists the boxes opened, with their items counted by
+type, and the items left out. Every recipe names an effort budget, so it gives the same
+answer on a busy machine (see [Getting the same answer every time](#getting-the-same-answer-every-time)).
+The examples gate runs each one and fails if its answer drifts.
+
+### How many boxes, and which ones
+
+List every item and every box type you have. A box type with no `quantity` can be opened as
+many times as needed. The answer opens the fewest boxes it can, and then the tightest ones.
+
+<!-- recipe: which-boxes -->
+```json
+{
+  "configuration": {"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [
+    {"id": "book", "quantity": 6, "weight": "800 g", "dimensions": {"length": "300", "width": "200", "height": "50"}},
+    {"id": "mug", "quantity": 4, "weight": "350 g", "dimensions": {"length": "120", "width": "120", "height": "100"}}
+  ],
+  "containers": [
+    {"id": "small", "inner_dimensions": {"length": "300", "width": "200", "height": "200"}, "max_payload": "10 kg"},
+    {"id": "large", "inner_dimensions": {"length": "400", "width": "300", "height": "300"}, "max_payload": "20 kg"}
+  ]
+}
+```
+```text
+large#1: book x6, mug x4
+unpacked: none
+```
+
+### The smallest box that fits
+
+Offer every size. With the default objective the answer opens as few boxes as it can, then
+prefers the box with the least room left over.
+
+<!-- recipe: smallest-box -->
+```json
+{
+  "configuration": {"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cube", "quantity": 8, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [
+    {"id": "small", "inner_dimensions": {"length": "200", "width": "200", "height": "200"}},
+    {"id": "medium", "inner_dimensions": {"length": "300", "width": "300", "height": "300"}},
+    {"id": "large", "inner_dimensions": {"length": "400", "width": "400", "height": "400"}}
+  ]
+}
+```
+```text
+small#1: cube x8
+unpacked: none
+```
+
+### The cheapest box that fits
+
+Give each box type a `cost_minor` and choose `lowest_cost`. The answer leaves no item out to
+save money; among answers that pack everything it takes the lowest total box cost.
+
+<!-- recipe: cheapest-box -->
+```json
+{
+  "configuration": {"objective": "lowest_cost", "time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cube", "quantity": 8, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [
+    {"id": "small", "inner_dimensions": {"length": "200", "width": "200", "height": "200"}, "cost_minor": 400},
+    {"id": "medium", "inner_dimensions": {"length": "300", "width": "300", "height": "300"}, "cost_minor": 150},
+    {"id": "large", "inner_dimensions": {"length": "400", "width": "400", "height": "400"}, "cost_minor": 300}
+  ]
+}
+```
+```text
+medium#1: cube x8
+unpacked: none
+```
+
+The search is a heuristic. When two cheap boxes together cost less than one dear box that
+holds everything, it does not always find the pair. To price by carrier charge instead of box
+cost, see [Choosing boxes by carrier charge](#choosing-boxes-by-carrier-charge).
+
+### How many units of one item fit in a box
+
+Offer more units than can fit and allow one box (`"quantity": 1`). The packed count is the
+answer, and the rest are reported as unpacked.
+
+<!-- recipe: capacity effort -->
+```json
+{
+  "configuration": {"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cube", "quantity": 200, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [{"id": "box", "quantity": 1, "inner_dimensions": {"length": "600", "width": "400", "height": "400"}}]
+}
+```
+```text
+box#1: cube x96
+unpacked: cube x104
+candidates evaluated: 2293
+```
+
+At 200 units the Python package evaluates 2,293 candidate placements, well inside the budget.
+Each engine counts its own work, so another package may report a different figure for the
+same answer.
+The work grows with the number of units offered, so offer a modest surplus rather than a huge
+one. A request may offer at most 1,000,000 units in all.
+
+### Keep it upright, and put nothing on top
+
+`keep_upright` allows only the rotations that keep the item's height vertical. `stackable:
+false` puts nothing on top of it.
+
+<!-- recipe: upright-nothing-on-top -->
+```json
+{
+  "configuration": {"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cake", "quantity": 5, "keep_upright": true, "stackable": false,
+             "dimensions": {"length": "300", "width": "300", "height": "150"}}],
+  "containers": [{"id": "box", "inner_dimensions": {"length": "600", "width": "600", "height": "400"}}]
+}
+```
+```text
+box#1: cake x4
+box#2: cake x1
+unpacked: none
+```
+
+The box is tall enough for two layers, but with nothing allowed on top the fifth cake opens a
+second box.
+
+### Padding around items, and space kept free
+
+`configuration.clearance` keeps that margin on every side of every item, against other items
+and against the walls. It applies to the whole request: there is no per-item padding field.
+Two 100 mm cubes side by side then need 240 mm.
+
+<!-- recipe: clearance -->
+```json
+{
+  "configuration": {"clearance": "10", "time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cube", "quantity": 4, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [{"id": "box", "inner_dimensions": {"length": "240", "width": "240", "height": "120"}}]
+}
+```
+```text
+box#1: cube x4
+unpacked: none
+```
+
+To keep part of a box free, say for an ice pack, declare it as an obstacle. The obstacle's
+`origin` is its corner nearest the container's origin. For a share of the volume rather than a
+place, use `void_fill_reserve_ratio` on the container.
+
+<!-- recipe: reserved-space -->
+```json
+{
+  "configuration": {"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cube", "quantity": 4, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [{"id": "box", "inner_dimensions": {"length": "300", "width": "200", "height": "100"},
+                  "obstacles": [{"id": "ice-pack", "origin": {"x": "200", "y": "0", "z": "0"},
+                                 "dimensions": {"length": "100", "width": "200", "height": "100"}}]}]
+}
+```
+```text
+box#1: cube x4
+unpacked: none
+```
+
+### Is this packing valid?
+
+To check placements that came from somewhere else, give them as `fixed_placements`. Each one
+names the item and box type, the position of the item's corner nearest the box origin, and the
+orientation. A placement that overlaps another, leaves the box or lacks support is refused
+with the reason. A packing that passes is packed around, and its placements come back marked
+`fixed`. Set `minimum_support_ratio` to require support.
+
+<!-- recipe: validate-overlap -->
+```json
+{
+  "configuration": {"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cube", "quantity": 2, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [{"id": "box", "inner_dimensions": {"length": "200", "width": "100", "height": "200"}}],
+  "fixed_placements": [
+    {"item_type": "cube", "container_type": "box", "position": {"x": "0", "y": "0", "z": "0"}, "orientation": "LWH"},
+    {"item_type": "cube", "container_type": "box", "position": {"x": "50", "y": "0", "z": "0"}, "orientation": "LWH"}
+  ]
+}
+```
+```text
+refused: invalid_fixed_placement: collision: cube#1 with cube#2
+```
+
+<!-- recipe: validate-support -->
+```json
+{
+  "configuration": {"minimum_support_ratio": 0.5, "time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 1000000}},
+  "items": [{"id": "cube", "quantity": 2, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [{"id": "box", "inner_dimensions": {"length": "200", "width": "100", "height": "200"}}],
+  "fixed_placements": [
+    {"item_type": "cube", "container_type": "box", "position": {"x": "0", "y": "0", "z": "0"}, "orientation": "LWH"},
+    {"item_type": "cube", "container_type": "box", "position": {"x": "100", "y": "0", "z": "100"}, "orientation": "LWH"}
+  ]
+}
+```
+```text
+refused: invalid_fixed_placement: insufficient_support: cube#2: 0/2560000000000 < 0.500000
+```
+
+To judge a whole result document instead, one this library produced or one written in its
+format, call `validate(request, result)`. It is described in each package's API reference.
 
 ## Choosing a solver profile
 

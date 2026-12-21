@@ -661,8 +661,10 @@ The fields answer separate questions:
 | `global_deadline_reached` | The portfolio-wide deadline expired, independently of individual start slices. |
 
 **Under an `effort_budget` the clock is the request's fuse, and fires only as a whole.**
-Without one, Python and PHP give each start an even share of the time left, so one slow start
-cannot starve the rest. With one, every start may use all the time left. A request that
+Without one, Python, PHP, Java, .NET and Go give each start an even share of the time left, so
+one slow start cannot starve the rest. The block-lattice start is the exception: since 1.14 it
+runs on all the time left, and the starts after it share what it leaves. It is cheap in counted
+work and is often the whole answer, and a one-second share on a loaded host cut it short. With one, every start may use all the time left. A request that
 bounds its work by counting must get the same answer on any machine, and a start cut by its
 own share of the clock would lose quietly, with no flag saying the answer depended on the
 machine's speed.
@@ -756,9 +758,9 @@ result's facts and its score, each issue a `code` and a `detail`, an empty list 
 valid. A result without the documented shape is refused as `MalformedResult`, whose `kind` is
 `contract` or `shape`.
 
-The validator does not re-evaluate the request's `policy` block. A result that ignores a
-`separate_tags` or `require_container_tag` rule still validates clean, so a caller that needs
-that proof must check policy compliance itself until the validators gain it.
+Since 1.14.0 the validator also re-evaluates the request's `policy` block: each participating
+rule a container breaks is one `policy_rule_broken` issue naming the container and the rule as
+`id@version`. A rule an engine would refuse as written is skipped rather than judged.
 
 - Python: `packvium.validate(request, result)`, `packvium.MalformedResult`.
 - Rust: `packvium_core::validate_json(request, result)` over JSON text, returning

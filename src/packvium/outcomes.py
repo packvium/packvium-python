@@ -35,7 +35,9 @@ defines and proves the contract, not the store.
 
 from __future__ import annotations
 
+from ._canonical_json import json_integer
 from ._compat import dataclass
+from ._read_only import ReadOnlyDict
 from enum import Enum
 from typing import Any, Mapping, Optional
 
@@ -113,7 +115,9 @@ ALLOWED_FIELDS: dict[OutcomeEventType, frozenset[str]] = {
 
 
 def _validate_payload(event_type: OutcomeEventType, payload: Mapping[str, Any]) -> None:
-    allowed = ALLOWED_FIELDS.get(event_type)
+    # A plain string equal to a member's value hashes like the member, so the table lookup
+    # alone would admit it and fail later on `.value`; the type itself is the contract.
+    allowed = ALLOWED_FIELDS.get(event_type) if isinstance(event_type, OutcomeEventType) else None
     if allowed is None:
         raise UnsupportedOutcomeFieldError(f"unsupported event type {event_type!r}")
     unsupported = set(payload) - allowed
@@ -147,7 +151,32 @@ class OutcomeEvent:
             raise ValueError("recorded_at cannot be negative")
         if self.supersedes == self.event_id:
             raise ValueError("an event cannot supersede itself")
+        if not isinstance(self.event_type, OutcomeEventType) and isinstance(self.event_type, str):
+            # A stored event read back from a database carries its type as text; 1.13 took it.
+            object.__setattr__(self, "event_type", _event_type_named(self.event_type))
         _validate_payload(self.event_type, self.payload)
+        object.__setattr__(self, "payload", ReadOnlyDict(_admitted_payload(self.payload)))
+
+
+def _event_type_named(name: str) -> Any:
+    try:
+        return OutcomeEventType(name)
+    except ValueError:
+        return name  # left as given, so _validate_payload refuses it by name
+
+
+def _admitted_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """A private copy of `payload` with every integral number within plus or minus 2^53 - 1
+    read as the integer it is, so `5` and `5.0` are one value and `-0.0` is `0` (D-6, the
+    admission commerce and revisions use). A number past that range is kept as it was given,
+    an `int` as an `int` and a float as a float, and two such numbers are one value when their
+    exact mathematical values are equal, which is how Python compares them (: the
+    owner's decision of 2026-12-19, no range refusal). O(fields)."""
+    admitted: dict[str, Any] = {}
+    for name, value in payload.items():
+        integer = json_integer(value)
+        admitted[name] = value if integer is None else integer
+    return admitted
 
 
 # --------------------------------------------------------------------------------- ledger

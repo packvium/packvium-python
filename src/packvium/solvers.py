@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor
 from bisect import bisect_right
 from dataclasses import replace
 import heapq
@@ -2690,6 +2689,33 @@ def _slice_weights(starts: Sequence[tuple]) -> list[int]:
     return [1 if name.startswith("neighborhood:") else neighbourhoods for _, name, _ in starts]
 
 
+def _projected_cost_can_beat(packed: Sequence[PackedContainer], containers: Sequence[Container]) -> bool:
+    """Whether the projected-cost greedy plan could cost less than `packed`.
+
+    Not when every type costs the same: the projected cost then orders trials as the pieces
+    they seat do, so the plan would be the same. Not when `packed` already costs no more than
+    the cheapest type, since any plan opens at least one container. O(c + p).
+    """
+    costs = {container.cost_minor for container in containers}
+    # A made-to-measure box is priced as fabricated, so its trials differ in cost.
+    if len(costs) < 2 and all(container.made_to_measure is None for container in containers):
+        return False
+    return sum(container.container.cost_minor for container in packed) > min(costs)
+
+
+def _runs_unsliced(solver: object) -> bool:
+    """Whether a start runs on all the time left rather than its share of it.
+
+    The block solver's lattice is cheap in counted work and is often the whole answer: on
+    br7-20 `quality` it alone places all 120 items, in about a quarter of the candidates one
+    extreme-point start evaluates. Its even share of a 20 s limit is about one second, which a
+    loaded host does not give it, so the answer lost items to the machine's load. Run to its
+    end it finishes, and the starts after it share what it leaves. Under an effort budget every
+    start already gets all that is left, so no budgeted answer changes. O(1).
+    """
+    return getattr(solver, "name", "") == "homogeneous_blocks"
+
+
 def _start_budget(deadline: Deadline, effort_budget: EffortBudget | None, stats: SearchStats,
                   starts_left: int, weight: int = 1) -> Deadline:
     """The deadline one start runs under.
@@ -2975,7 +3001,9 @@ class SolverOrchestrator:
                 else:
                     order_name = f"{base_name}:beam"
             stats = SearchStats()
-            budget = _start_budget(deadline, effort_budget, stats, sum(weights[position:]), weights[position])
+            starts_left = sum(weights[position:])
+            weight = starts_left if _runs_unsliced(solver) else weights[position]
+            budget = _start_budget(deadline, effort_budget, stats, starts_left, weight)
             start_config = _start_config(order_name, config)
             packed, unpacked, exhaustive, reached, dominant_lattice = self._across_containers(solver, order, containers, start_config, stats, budget, preloaded)
             wall_reached, effort_reached = _limits_reached(reached, budget.effort_stopped, budget.remaining_ns)
@@ -3051,6 +3079,9 @@ class SolverOrchestrator:
         # work and preserve the exact sequential result and deadline semantics.
         # The probe does not submit work (and therefore starts no child process);
         # it only exercises the platform capability check used by the real pool.
+        # Imported here, not at module top: `concurrent.futures.process` cost 41-141 ms of
+        # every `import packvium`, and only a parallel run needs it.
+        from concurrent.futures import ProcessPoolExecutor
         try:
             probe = ProcessPoolExecutor(max_workers=1)
         except (NotImplementedError, OSError):
@@ -3067,7 +3098,8 @@ class SolverOrchestrator:
 
         solver0, order_name0, order0 = starts[0]
         stats0 = SearchStats()
-        budget0 = _start_budget(deadline, effort_budget, stats0, len(starts))
+        budget0 = _start_budget(deadline, effort_budget, stats0, len(starts),
+                                len(starts) if _runs_unsliced(solver0) else 1)
         packed0, unpacked0, exhaustive0, reached0, dominant_lattice0 = self._across_containers(solver0, order0, containers, config, stats0, budget0, preloaded)
         wall_reached0, effort_reached0 = _limits_reached(reached0, budget0.effort_stopped, budget0.remaining_ns)
         unpacked0 = _effort_limited(unpacked0, effort_reached0)
@@ -3640,7 +3672,7 @@ class SolverOrchestrator:
         chosen = best if best is not None else last
         return replace(chosen, time_limit_reached=chosen.time_limit_reached or stopped), trials
 
-    def _round_score(self, one, round_items, config) -> tuple:
+    def _round_score(self, one, round_items, config, projected_cost: bool = False) -> tuple:
         """The greedy round's key for one trial, read from the container the trial built.
 
         A made-to-measure trial carries its fabricated box, so the key prices the box that
@@ -3683,6 +3715,14 @@ class SolverOrchestrator:
                     -placed,
                     container.id,
                 )
+        elif projected_cost:
+            # The round keeps the trial whose container, opened as often as the round's
+            # items would need, costs least -- not the one that seated the most pieces. Eight
+            # cubes went into one box at 1000 where two at 100 held them. O(1) per trial.
+            placed = one.state.placement_count
+            containers_needed = -(-len(round_items) // max(placed, 1))
+            score = (container.cost_minor * containers_needed, -placed, container.cost_minor,
+                     container.inner_dimensions.volume - one.state.used_volume_ticks, container.id)
         elif _ranks_by_volume(config) and isinstance(self.container_selector, DefaultContainerSelector):
             # The round keeps the trial that loaded the most volume, not the one
             # that seated the most pieces. A caller's own selector is left alone.
@@ -3693,6 +3733,28 @@ class SolverOrchestrator:
         return score
 
     def _across_containers_greedy(self, solver, items, containers, config, stats, deadline, opened):
+        """The greedy container plan; under `lowest_cost`, the cheaper of two.
+
+        Opening the container that seats the most pieces is right when one box holds the
+        order, and opening the one whose projected cost is least is right when several
+        cheap boxes hold it: on 73 conformance requests each lost to the other somewhere.
+        Both plans are built and the objective's own score keeps the better, the first on a
+        tie, so no answer costs more than before. Twice the container-planning work, for
+        this objective only.
+        """
+        plan = self._greedy_plan(solver, items, containers, config, stats, deadline, opened, False)
+        if config.objective != "lowest_cost" or not isinstance(self.container_selector, DefaultContainerSelector):
+            return plan
+        if plan[3] or deadline.expired or not _projected_cost_can_beat(plan[0], containers):
+            return plan
+        projected = self._greedy_plan(solver, items, containers, config, stats, deadline, opened, True)
+        if projected[3]:
+            return plan
+        first = self._score_plan(plan[0], tuple(u.instance for u in plan[1]), config)
+        second = self._score_plan(projected[0], tuple(u.instance for u in projected[1]), config)
+        return projected if second < first else plan
+
+    def _greedy_plan(self, solver, items, containers, config, stats, deadline, opened, projected_cost):
         start, reached = opened
         remaining = list(start.remaining); packed = list(start.packed)
         exhaustive = start.exhaustive; dominant_lattice = start.dominant_lattice
@@ -3720,7 +3782,7 @@ class SolverOrchestrator:
                     if reached:
                         break
                     continue
-                score = self._round_score(one, round_items, config)
+                score = self._round_score(one, round_items, config, projected_cost)
                 if best_score is None or score < best_score:
                     best_score, best = score, one
                 if reached:

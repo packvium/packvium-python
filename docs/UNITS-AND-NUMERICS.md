@@ -162,6 +162,155 @@ carries a weight's `ticks`, and a `shipping_cost` score position, as a `Number` 
 exact and as a `BigInt` past `2^53 - 1`. `stringifyExact` and `parseExact` move such a result
 through JSON text without rounding it, and `pack` uses them on both backends.
 
+### Request integers and the seed (D-5, 1.14.0)
+
+Every integer a request writes as a JSON number, from a quantity to `configuration.seed`, is
+read by one rule in all seven languages:
+- it is an exact integer within plus or minus `2^53 - 1`;
+- an integral float is the integer it equals, so `7.0` is 7;
+- a whole number past the range is `above_maximum` or `below_minimum`;
+- a fraction, a string or a boolean is `wrong_type`.
+
+Each field has its own floor, 1 for most counts and limits. The seed's floor is `-(2^53 - 1)`,
+because a negative seed is a seed. The ceiling stays in code, as every other integer
+ceiling does, so the request schema still types the seed as a bare integer. Before 1.14.0 the seed
+was the one configuration integer outside this rule, and each engine read it its own way; the
+1.14.0 release notes list how.
+
+#### What a seed outside the range becomes
+
+Only a seed's residue modulo `2^31` steers the built-in orderings, in all seven languages, for a
+seed of either sign. `seed % 2^31` is the non-negative residue in Python, and any in-range integer
+with the same residue steers them alike. So a caller who sent a seed past the range gets the
+orders it drew by sending its residue. Checked on one order-sensitive request stopped by counted
+work: the chosen start, `candidates_evaluated`, `placements_attempted` and every placement agree
+for a seed and its residue in Python, PHP, the JavaScript fallback, Rust, Java, .NET and Go.
+
+The residue does not keep:
+- the echoed `algorithm.seed`, which is the number sent;
+- what a custom ordering strategy sees: Python hands `order(items, seed)` the seed itself, so a
+  strategy that reads more than the residue sees different input;
+- the ways 1.13 read an input outside the schema, such as `"7"`, `true` or `7.9`: they are now
+  `wrong_type`.
+
+Nothing rewrites a seed for the caller. `docs/UPGRADING.md` has the migration as a short program
+that the Python suite runs.
+
+### Integer literals of any length (1.14.0)
+
+The rule above holds whatever the length of the literal in a request's JSON text. A megabyte of
+digits at `items/0/quantity` is `above_maximum`, or `below_minimum` with a minus sign, in all
+seven languages. Each field's own rule applies as for any whole number past the range, so a
+negative side is still `negative_measure`.
+
+No engine converts such a literal in full. Each reader stops at its own length, and every
+integer past either length is past every bound a request has, so the answer does not change:
+
+| Engine | Read exactly up to | Read past that as | Why that length |
+| --- | --- | --- | --- |
+| Python, Java, .NET, Go | 4,300 digits | plus or minus `10^4300` | Python's own limit for `int()` |
+| PHP, Rust, JavaScript | 308 digits | plus or minus `10^308` | the longest a double holds |
+
+The rule covers each engine's text entry point:
+- `python -m packvium`;
+- PHP's `RequestJson::decode`;
+- Rust's `pack_json` and `rebalance_json`, and so the Node addon and the WebAssembly build;
+- JavaScript's `packJson`;
+- the Java, .NET and Go JSON readers.
+
+A literal with a fraction or an exponent is not an integer literal. Past the largest finite
+double, such as `1e999`, it is an infinity, as Python's `float()` reads it, and is refused by
+the rule its field breaks: `wrong_type` where an integer is expected, `above_maximum` (or
+`below_minimum`) for a ratio, and the pointer-less `invalid_value` where no rule names it. Inside
+a `metadata` object it is never read, so the request packs. Rust's JSON reader holds no
+infinity, so its text entry points rewrite such a literal as a fraction past every ratio's
+ceiling before parsing, and refuse it as `invalid_value` if no rule did. Until 1.14.0 Rust and
+Go refused it as JSON they could not parse. A request that is already a decoded object keeps
+its reading. After `JSON.parse` or `json_decode(..., true)`,
+a megabyte of digits is an infinity, the value `1e999` has, and an infinity is `wrong_type`
+wherever an integer is expected. The conformance suite sends a megabyte-long quantity as text
+through each engine's command line and requires the sign's answer within 10 seconds; before
+1.14.0, Java took 29 s for it.
+
+### Units in all (1.14.0)
+
+The items' quantities sum to at most 1,000,000 units. Every engine solves one instance per unit
+and lists each unpacked one, so a request past that would be expanded before anything could
+refuse it; at 2^52 units Rust aborted the process on the allocation. Past the ceiling the request
+is `invalid_request` / `above_maximum` at `/items`, checked after the weight and money totals and
+before any solve, on the JSON path and on a request built from objects. The sum stops at the first
+quantity that passes the ceiling, so no running total can wrap a 64-bit integer.
+
+The scan reads each item row once and keeps one running total: O(i) time for i item rows and
+O(1) extra space, with no unit ever expanded to decide it. It is the same whether the units are
+one line or many: 999,999 and 1,000,000 are admitted as one line and across two or three lines,
+and 1,000,001 is refused in every split. The refusal is `above_maximum` at `/items` after the
+total weight and the money total, and before the billed weight, which is `/containers`.
+
+What 1.13.0 supported and what it merely admitted. Every engine admitted any total, since
+nothing summed the quantities (Python's v1.13.0 admitted 600,000 + 400,001 units). What anyone
+could rely on is what was measured: a total of 1,000,000 units answered in every engine, as
+below. Past that, 1.13.0 gave no answer that was measured, and none that was promised: Rust
+aborted on the allocation at 2^52 units, and PHP stops at about 100,000 units under its default
+memory limit. So a request above a million units was admitted, and may have been answered on a
+large enough host, but it was not a supported size. Such a request is now refused at once, with
+no memory spent on it, instead of after minutes of work or an abort.
+
+If your order is above the ceiling, the safe options are:
+- stay on 1.13.0 for that order, with the memory and time of one instance per unit, at your own
+  risk, since 1.13.0 does not bound them;
+- send separate requests only for parts that do not share anything: a split gives each request
+  its own container stock, `max_containers`, objective and stacking or routing context, so
+  splitting a coupled shipment is not equivalent to packing it as one, and its totals must be
+  added up by the caller;
+- pack in two stages when the order is built from repeated cases: a request that packs the
+  items into master cartons, then a request that packs the cartons as the items. That is a
+  different problem with its own answer, not the same one divided.
+
+A caller whose single, coupled order really is above a million units has no equivalent in 1.14.0;
+that order is what the ceiling gives up, and it is owner-decided (2026-12-16).
+
+A million units is an answer every engine gives, measured on 2026-12-16 with one cube type, on a
+loaded 16 GB laptop. With every unit left unpacked: Python 55 s at 1.0 GB, Rust 6.7 s at 1.5 GB,
+PHP 28 s at 1.7 GB. With every unit packed into ten containers: Python 74 s at 1.5 GB, Rust 21 s
+at 2.0 GB, PHP 37 s at 2.0 GB. PHP needs a `memory_limit` to match: at its default 128 MB it
+answers 50,000 units and stops with a fatal error at 100,000.
+
+### Billed weight in all (1.14.0)
+
+Under `shipping_cost` or `lowest_landed_cost` with a `dimensional_weight_divisor`, the weight the
+answer can bill stays within `2^63 - 1` ticks, the same ceiling as any weight. The bound reads
+only the request, so whether a request is refused never depends on which packing an engine
+finds:
+- a container bills at most its billable box's dimensional weight plus its tare, or its tare plus
+  what it carries, so the items' weight is added once;
+- the billable box is, per axis, the larger of the declared outer size and the inner size, a
+  pallet's footprint widened by twice its overhang limit;
+- at most as many containers open as there are units, and at most `max_containers` when the
+  request sets one (a null limit is no limit), the dearest types first, each up to its
+  `quantity`. The limit only caps how many boxes are charged: the stock of each type, the
+  dearest-first order, the full item weight, the tare, the outer size and the overhang are
+  unchanged. Three 1,000 mm boxes at a divisor of 1 in millimetres and pounds are
+  refused together and admitted with `max_containers` of 1 or 2, since only that many can open.
+
+Past the ceiling the request is `invalid_request` / `above_maximum` at `/containers`, after units
+in all and before any solve, on the JSON path and on a request built from objects. The owner
+chose a declared ceiling with a typed refusal on 2026-12-14, since no shipment reaches it and
+three languages cannot hold a sum past it.
+
+The ceiling is far from any real shipment. A 40 ft high-cube container (12,032 x 2,352 x 2,698 mm)
+bills about 1.2 x 10^14 ticks at divisor 139 in inches and pounds, so it takes about 75,800 of
+them to reach it. In the repository's own fixtures, examples and benchmarks, the 16 requests that
+bill are refused by none, and the largest bound among them is about 4.4 x 10^13 ticks. A request
+reaches the ceiling only with a divisor far below any carrier's, as the conformance cases do with
+a divisor of 1 in millimetres and pounds.
+
+Before 1.14.0 the engines disagreed past it. Python and JavaScript answered exactly, PHP and Rust
+held the score's billed weight at `2^63 - 1` and answered anyway, and Java, .NET and Go stopped
+with an untyped overflow. Each engine computes the bound exactly: Python's `int`, PHP's `BigInt`,
+JavaScript's `BigInt`, Java, .NET and Go's big integers, and in Rust a 256-bit product, because a
+billable box's volume times a weight unit can pass `u128`.
+
 ### The result ceiling
 
 The intermediate ceiling is deliberately not the result ceiling. The five bound keys can cross

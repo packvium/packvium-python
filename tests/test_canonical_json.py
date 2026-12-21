@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,31 @@ def test_a_number_no_engine_holds_exactly_is_refused(value):
     with pytest.raises(CanonicalJsonError) as refused:
         canonical_json({"n": value})
     assert refused.value.code == "number_out_of_range"
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_an_integer_too_long_for_python_to_print_is_refused_and_described(sign):
+    # A request literal past 4,300 digits is read as 10**4300 (request_text); its refusal must
+    # not itself fail on `str()` (F-8).
+    with pytest.raises(CanonicalJsonError) as refused:
+        canonical_json({"n": sign * 10 ** 4300})
+    assert refused.value.code == "number_out_of_range"
+    assert str(refused.value).startswith(("-" if sign < 0 else "") + "an integer of 14285 bits")
+
+
+@pytest.mark.skipif(not hasattr(sys, "set_int_max_str_digits"), reason="Python without a digit limit")
+def test_a_caller_lowered_digit_limit_still_gets_a_described_refusal():
+    # Below 4,300 digits the digits are written, unless the caller lowered Python's own limit:
+    # then the refusal describes the size instead of failing on `str()`.
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        with pytest.raises(CanonicalJsonError) as refused:
+            canonical_json({"n": 10 ** 1000})
+    finally:
+        sys.set_int_max_str_digits(previous)
+    assert refused.value.code == "number_out_of_range"
+    assert str(refused.value).startswith("an integer of 3322 bits")
 
 
 def test_a_lone_surrogate_is_refused_in_a_value_and_in_a_key():

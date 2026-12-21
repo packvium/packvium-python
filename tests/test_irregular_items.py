@@ -241,6 +241,9 @@ def test_the_public_ratio_rule_is_applied_once_at_the_boundary():
     assert ratio_to_ppm(1.0) == PPM
     with pytest.raises(ValueError, match="between zero and one"):
         ratio_to_ppm(1.5)
+    # Judged before float(), which an integer past a double's range overflows.
+    with pytest.raises(ValueError, match="between zero and one"):
+        ratio_to_ppm(10 ** 400)
 
 
 # ------------------------------------------------------------------ item admission

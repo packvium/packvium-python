@@ -241,3 +241,31 @@ class TestTheArtifactCarriesWhatTheValidatorReads:
         fields[missing] = None
         with pytest.raises(ValueError, match="request/result pair"):
             OrderEvaluationArtifact(**fields)
+
+
+def test_a_verdict_keeps_its_own_codes():
+    codes = ["overlap"]
+    verdict = ValidationVerdict(valid=False, codes=codes)  # type: ignore[arg-type]
+    codes.append("overweight")
+    assert verdict.codes == ("overlap",)
+
+
+def test_a_decision_outcome_keeps_its_own_codes():
+    from packvium.holdout import DecisionOutcome
+    baseline, treatment, risk = ["overlap"], ["overweight"], ["damage"]
+    outcome = DecisionOutcome("d1", REGRESSED, False, False, baseline, treatment, risk)  # type: ignore[arg-type]
+    baseline.clear()
+    treatment.clear()
+    risk.clear()
+    assert (outcome.baseline_codes, outcome.treatment_codes, outcome.baseline_realised_risk) == \
+        (("overlap",), ("overweight",), ("damage",))
+
+
+def test_an_evaluation_keeps_its_own_lists():
+    from packvium.holdout import HoldoutEvaluation
+    pin = ScenarioVersionPin(catalog_version=1)
+    training, held = ["t1"], ["h1"]
+    evaluation = HoldoutEvaluation("rec-1", 500, pin, pin, training, held)  # type: ignore[arg-type]
+    training.clear()
+    held.clear()
+    assert (evaluation.training_decision_ids, evaluation.holdout_decision_ids) == (("t1",), ("h1",))

@@ -291,6 +291,45 @@ class ContainerSpec:
     deck: tuple[int, int, int, int] | None = None
 
 
+def _field(raw: dict, key: str, default: Any) -> Any:
+    """An optional request field as every engine reads it: absent or null is its default (F-9)."""
+    value = raw.get(key)
+    return default if value is None else value
+
+
+def _configuration(request: dict) -> dict:
+    return _field(request, "configuration", {})
+
+
+def _text(value: Any, what: str) -> str:
+    """A request string the validator keys on. A number or null would key a different item than
+    any engine reads, and every engine refuses such a request (F-12)."""
+    if not isinstance(value, str):
+        raise TypeError(f"{what} must be a string, got {type(value).__name__}")
+    return value
+
+
+def _list(value: Any, what: str) -> list:
+    """A field the request schema types as a list, as every engine admits it: anything else,
+    an object keyed "0" to "n-1" included, is refused as the shape it is not (F-13)."""
+    if not isinstance(value, list):
+        raise TypeError(f"{what} must be a list, got {type(value).__name__}")
+    return value
+
+
+def _tag_set(value: Any, what: str) -> frozenset[str]:
+    """A tag list as every engine admits it: a list of strings (F-2, F-12)."""
+    return frozenset(_text(tag, what) for tag in _list(value, what))
+
+
+def _rate_table(table: Any) -> Any:
+    """A rate table with its two lists held to the list shape the engines admit (F-13)."""
+    if isinstance(table, dict):
+        for key in ("weight_brackets_g", "prices_minor"):
+            _list(table.get(key), f"rate_table.{key}")
+    return table
+
+
 def _flag(raw: dict, key: str, default: bool, where: str) -> bool:
     """A field the request schema types boolean: absent or null is its default, and any other
     non-boolean is refused, as every engine refuses it, rather than read by truthiness."""
@@ -329,7 +368,7 @@ def _allowed_rotations(raw: dict, keep_upright: bool) -> tuple[str, ...]:
     upright ones under `keep_upright`. A signed code counts only on a hull -- the engines refuse
     it anywhere else -- so a box placed in one reads as a forbidden rotation (1.10)."""
     listed = raw.get("allowed_rotations")
-    rotations = BOX_ROTATIONS if listed is None else tuple(listed)
+    rotations = BOX_ROTATIONS if listed is None else tuple(_list(listed, "allowed_rotations"))
     if raw.get("shape_type") != "convex_hull":
         rotations = tuple(code for code in rotations if code in BOX_ROTATIONS)
     if keep_upright:
@@ -348,10 +387,10 @@ def _parse_items(request: dict, unit: str) -> dict[str, ItemSpec]:
         if not rotations:
             raise MalformedResult(f"{where}.allowed_rotations must allow at least one rotation after keep_upright")
         items[raw["id"]] = ItemSpec(
-            id=raw["id"],
+            id=_text(raw["id"], "an item id"),
             dimensions=dimensions_to_ticks(raw["dimensions"], unit),
-            weight=to_ticks(raw.get("weight", 0), "g", WEIGHT_TICKS),
-            quantity=raw.get("quantity", 1),
+            weight=to_ticks(_field(raw, "weight", 0), "g", WEIGHT_TICKS),
+            quantity=_field(raw, "quantity", 1),
             allowed_rotations=rotations,
             stackable=stackable,
             must_be_on_floor=must_be_on_floor,
@@ -359,16 +398,16 @@ def _parse_items(request: dict, unit: str) -> dict[str, ItemSpec]:
                 None if raw.get("max_top_load") is None
                 else to_ticks(raw["max_top_load"], "g", WEIGHT_TICKS)
             ),
-            minimum_support_ratio=Fraction(str(raw.get("minimum_support_ratio", 0))),
-            tags=frozenset(raw.get("tags", [])),
-            eligible_container_tags=frozenset(raw.get("eligible_container_tags", [])),
+            minimum_support_ratio=Fraction(str(_field(raw, "minimum_support_ratio", 0))),
+            tags=_tag_set(_field(raw, "tags", []), "tags"),
+            eligible_container_tags=_tag_set(_field(raw, "eligible_container_tags", []), "eligible_container_tags"),
             max_stacked_items=raw.get("max_stacked_items"),
             ground_contact_rule=raw.get("ground_contact_rule"),
             nesting_height=(
                 None if raw.get("nesting_height") is None
                 else to_ticks(raw["nesting_height"], unit, LENGTH_TICKS)
             ),
-            incompatible_tags=frozenset(raw.get("incompatible_tags", [])),
+            incompatible_tags=_tag_set(_field(raw, "incompatible_tags", []), "incompatible_tags"),
             stop_index=raw.get("stop_index"),
             value=raw.get("value"),
             shape_type=raw.get("shape_type", "rigid_cuboid"),
@@ -387,7 +426,10 @@ def _parse_items(request: dict, unit: str) -> dict[str, ItemSpec]:
             ),
             max_compression_pressure_kpa=raw.get("max_compression_pressure_kpa"),
             stacking_group=raw.get("stacking_group"),
-            accepts_stacking_groups=frozenset(raw.get("accepts_stacking_groups") or ()),
+            accepts_stacking_groups=(
+                _tag_set(raw["accepts_stacking_groups"], "accepts_stacking_groups")
+                if raw.get("accepts_stacking_groups") else frozenset()
+            ),
         )
     return items
 
@@ -396,8 +438,8 @@ def _parse_containers(request: dict, unit: str) -> dict[str, ContainerSpec]:
     containers = {}
     for raw in request["containers"]:
         obstacles = []
-        for obstacle in raw.get("obstacles", []):
-            for component in (obstacle, *obstacle.get("additional_boxes", [])):
+        for obstacle in _field(raw, "obstacles", []):
+            for component in (obstacle, *_field(obstacle, "additional_boxes", [])):
                 origin = component.get("origin", {})
                 dims = dimensions_to_ticks(component["dimensions"], unit)
                 obstacles.append(Box(
@@ -426,13 +468,13 @@ def _parse_containers(request: dict, unit: str) -> dict[str, ContainerSpec]:
             inner=inner,
             access_directions=tuple(
                 direction for direction in _EXIT_DIRECTIONS
-                if direction in set(raw.get("access_directions", ()))
+                if direction in set(_list(_field(raw, "access_directions", []), "access_directions"))
             ),
             outer=(
                 None if raw.get("outer_dimensions") is None
                 else dimensions_to_ticks(raw["outer_dimensions"], unit)
             ),
-            cost_minor=raw.get("cost_minor", 0),
+            cost_minor=_field(raw, "cost_minor", 0),
             max_payload=(
                 None if raw.get("max_payload") is None
                 else to_ticks(raw["max_payload"], "g", WEIGHT_TICKS)
@@ -440,16 +482,16 @@ def _parse_containers(request: dict, unit: str) -> dict[str, ContainerSpec]:
             max_items=raw.get("max_items"),
             quantity=raw.get("quantity"),
             obstacles=tuple(obstacles),
-            tags=frozenset(raw.get("tags", [])),
-            tag_limits={str(tag): int(limit) for tag, limit in raw.get("tag_limits", {}).items()},
-            void_fill_reserve_ratio=Fraction(str(raw.get("void_fill_reserve_ratio", 0))),
-            tare_weight=to_ticks(raw.get("tare_weight", 0), "g", WEIGHT_TICKS),
+            tags=_tag_set(_field(raw, "tags", []), "tags"),
+            tag_limits={str(tag): int(limit) for tag, limit in _field(raw, "tag_limits", {}).items()},
+            void_fill_reserve_ratio=Fraction(str(_field(raw, "void_fill_reserve_ratio", 0))),
+            tare_weight=to_ticks(_field(raw, "tare_weight", 0), "g", WEIGHT_TICKS),
             axles=axles,
             max_stack_density=(
                 None if raw.get("max_stack_density") is None
                 else to_ticks(raw["max_stack_density"], "g", WEIGHT_TICKS)
             ),
-            rate_table=raw.get("rate_table"),
+            rate_table=_rate_table(raw.get("rate_table")),
             flat_bag=raw.get("deformable_boundary") is not None,
             side_gusset=_gusset(boundary, "side_gusset_depth", unit),
             bottom_gusset=_gusset(boundary, "bottom_gusset_depth", unit),
@@ -717,44 +759,138 @@ def _check_currency(request: dict, result: dict, issues: list[Issue]) -> None:
         issues.append(Issue("currency_mismatch", f"reported {reported!r}, requested {requested!r}"))
 
 
-def _resolve_container_tag_rules(request: dict) -> tuple[dict, ...]:
-    """Participating `require_container_tag` rules, resolved from the request alone.
+#: The rule forms of docs/POLICY-RULES.md and the keys each one takes, in the request's own
+#: spelling. Kept here rather than imported from an engine, for the reason
+#: `_resolve_policy_rules` gives.
+_POLICY_FORMS: dict[str, tuple[str, ...]] = {
+    "separate_tags": ("tag", "from_tag"),
+    "require_container_tag": ("item_tag", "container_tag"),
+    "limit_tag_per_container": ("tag", "max"),
+}
+_SHIPMENT_FACTS = ("facility", "customer", "carrier", "service")
+
+
+def _whole(value: object, minimum: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
+
+
+def _readable_shipment(raw: object) -> bool:
+    return raw is None or (
+        isinstance(raw, dict)
+        and set(raw) <= set(_SHIPMENT_FACTS)
+        and all(isinstance(value, str) and value for value in raw.values())
+    )
+
+
+def _readable_form(name: str, raw: object) -> bool:
+    keys = _POLICY_FORMS[name]
+    if not isinstance(raw, dict) or set(raw) != set(keys):
+        return False
+    return all(
+        _whole(raw[key], 0) if key == "max" else isinstance(raw[key], str) and bool(raw[key])
+        for key in keys
+    )
+
+
+def _readable_rule(rule: object) -> bool:
+    """Whether an engine would admit this rule as written. One it would refuse is skipped:
+    the validator judges a result, and no engine answers a request that carries it."""
+    if not isinstance(rule, dict):
+        return False
+    named = [name for name in _POLICY_FORMS if name in rule]
+    return (
+        len(named) == 1
+        and isinstance(rule.get("id"), str) and bool(rule["id"])
+        and _whole(rule.get("version"), 1)
+        and _whole(rule.get("effective_at"), 0)
+        and _whole(rule.get("priority"), 0)
+        and _readable_shipment(rule.get("applies_to"))
+        and _readable_form(named[0], rule[named[0]])
+    )
+
+
+def _resolve_policy_rules(request: dict) -> tuple[dict, ...]:
+    """The participating policy rules, resolved from the request alone, in citation order.
 
     Deliberately a second implementation of the resolution in docs/POLICY-RULES.md
     rather than an import from any engine: a validator that resolved the rule set with
     the engine's own code would agree with it by construction, including when both are
     wrong -- which is the case this exists to catch.
 
-    Only this rule form is resolved, because only it can support a *proven* unpacked
-    reason. Segregation and per-container caps depend on what else was packed, so an
-    item they leave behind was left behind by the search.
+    Read leniently: a rule an engine would refuse is skipped, and a policy without a
+    readable `as_of` or `shipment` participates no rule at all.
     """
     policy = request.get("policy")
     if not isinstance(policy, dict):
         return ()
-    declared = policy.get("rules") or []
+    declared = policy.get("rules")
     if not isinstance(declared, list) or not declared:
         return ()
     as_of = policy.get("as_of")
-    if not isinstance(as_of, int):
+    shipment = policy.get("shipment")
+    if not _whole(as_of, 0) or not _readable_shipment(shipment):
         return ()
-    shipment = policy.get("shipment") or {}
+    facts = shipment or {}
     latest: dict[str, dict] = {}
     for rule in declared:
-        if not isinstance(rule, dict) or "require_container_tag" not in rule:
+        if not _readable_rule(rule) or rule["effective_at"] > as_of:
             continue
-        applies_to = rule.get("applies_to") or {}
-        if any(shipment.get(fact) != value for fact, value in applies_to.items()):
+        if any(facts.get(fact) != value for fact, value in (rule.get("applies_to") or {}).items()):
             continue
-        if rule.get("effective_at", 0) > as_of:
-            continue
-        current = latest.get(rule.get("id"))
+        current = latest.get(rule["id"])
         if current is None or (
-            (rule.get("effective_at", 0), rule.get("version", 0))
-            > (current.get("effective_at", 0), current.get("version", 0))
+            (rule["effective_at"], rule["version"]) > (current["effective_at"], current["version"])
         ):
-            latest[rule.get("id")] = rule
-    return tuple(latest.values())
+            latest[rule["id"]] = rule
+    return tuple(sorted(latest.values(), key=lambda rule: (-rule["priority"], rule["id"])))
+
+
+def _broken_policy_rule(rule: dict, tag_sets: list[frozenset[str]],
+                        container_tags: frozenset[str]) -> str | None:
+    """Why one container's contents break `rule`, or None when they keep it."""
+    if "require_container_tag" in rule:
+        form = rule["require_container_tag"]
+        holding = sum(1 for tags in tag_sets if form["item_tag"] in tags)
+        if holding and form["container_tag"] not in container_tags:
+            return (f"{holding} item(s) tagged {form['item_tag']} in a container "
+                    f"not tagged {form['container_tag']}")
+        return None
+    if "separate_tags" in rule:
+        form = rule["separate_tags"]
+        tagged = sum(1 for tags in tag_sets if form["tag"] in tags)
+        from_tagged = sum(1 for tags in tag_sets if form["from_tag"] in tags)
+        both = sum(1 for tags in tag_sets if form["tag"] in tags and form["from_tag"] in tags)
+        # Two different items, one carrying each tag. An item carrying both is not a pair
+        # with itself, which is how the engine's constraint reads it too.
+        if tagged * from_tagged - both > 0:
+            return f"{form['tag']} shares a container with {form['from_tag']}"
+        return None
+    form = rule["limit_tag_per_container"]
+    count = sum(1 for tags in tag_sets if form["tag"] in tags)
+    if count > form["max"]:
+        return f"{count} item(s) tagged {form['tag']} > max {form['max']}"
+    return None
+
+
+def _check_policy_rules(packed: dict, spec: ContainerSpec, items: dict[str, ItemSpec],
+                        rules: tuple[dict, ...], issues: list[Issue]) -> None:
+    """One issue per participating rule the container breaks, in citation order.
+
+    `O(r * m)` for `r` rules and `m` placements in the container.
+    """
+    if not rules:
+        return
+    tag_sets = [
+        items[placement["item_type"]].tags if items.get(placement["item_type"]) is not None
+        else frozenset()
+        for placement in packed["placements"]
+    ]
+    for rule in rules:
+        why = _broken_policy_rule(rule, tag_sets, spec.tags)
+        if why is not None:
+            issues.append(Issue(
+                "policy_rule_broken", f"{packed['id']}: {rule['id']}@{rule['version']}: {why}"
+            ))
 
 
 def _check_accounting(
@@ -2108,10 +2244,11 @@ def validate(request: dict, result: dict) -> list[Issue]:
             raise MalformedResult(f"result is missing {key!r}")
 
     unit = _length_unit(request)
-    configuration = request.get("configuration", {})
+    configuration = _configuration(request)
+    _list(_field(configuration, "solvers", []), "configuration.solvers")
     coordinates_required = _flag(configuration, "require_placement_coordinates", True, "configuration")
-    clearance = to_ticks(configuration.get("clearance", 0), unit, LENGTH_TICKS)
-    global_support = Fraction(str(configuration.get("minimum_support_ratio", 0)))
+    clearance = to_ticks(_field(configuration, "clearance", 0), unit, LENGTH_TICKS)
+    global_support = Fraction(str(_field(configuration, "minimum_support_ratio", 0)))
 
     items = _parse_items(request, unit)
     containers = _parse_containers(request, unit)
@@ -2125,9 +2262,10 @@ def validate(request: dict, result: dict) -> list[Issue]:
     _check_algorithm_metrics(validated_result, issues)
     _check_effort_budget(request, validated_result, issues)
     _check_result_facts(validated_result, issues)
+    policy_rules = _resolve_policy_rules(request)
     _check_accounting(
         validated_result, items, containers, clearance, issues,
-        _resolve_container_tag_rules(request),
+        tuple(rule for rule in policy_rules if "require_container_tag" in rule),
     )
 
     if validated_result["status"] == "infeasible" and any(
@@ -2153,6 +2291,7 @@ def validate(request: dict, result: dict) -> list[Issue]:
         if spec.made_to_measure is not None:
             fabricated[packed["id"]] = spec
         _check_container(packed, spec, items, clearance, global_support, issues)
+        _check_policy_rules(packed, spec, items, policy_rules, issues)
         _check_achieved_extent(packed, spec, clearance, issues)
 
     for container_type, count in inventory.items():
@@ -2188,9 +2327,9 @@ def _check_fixed_placements(request: dict, result: dict, unit: str, issues: list
     (docs/PLAN-REVISIONS.md).
     """
     requested: set[FixedKey] = set()
-    for entry in request.get("fixed_placements", ()):
-        container_id = f"{entry['container_type']}#{entry.get('container_instance', 1)}"
-        position = entry.get("position", {})
+    for entry in _field(request, "fixed_placements", ()):
+        container_id = f"{entry['container_type']}#{_field(entry, 'container_instance', 1)}"
+        position = _field(entry, "position", {})
         requested.add((
             container_id,
             entry["item_type"],
@@ -2315,7 +2454,7 @@ def _check_effort_budget(request: dict, result: dict, issues: list[Issue]) -> No
     if not isinstance(effort_limited, bool):
         raise MalformedResult("algorithm.effort_limit_reached must be a boolean")
 
-    budget = request.get("configuration", {}).get("effort_budget")
+    budget = _configuration(request).get("effort_budget")
     if budget is None:
         if effort_limited:
             issues.append(Issue(
@@ -2666,8 +2805,8 @@ def _landed_charge_minor(spec: "ContainerSpec", billed_weight_ticks: int) -> int
     grams = -(-billed_weight_ticks // WEIGHT_TICKS["g"])
     for bound, price in zip(brackets, prices):
         if grams <= bound:
-            base = max(price, int(spec.rate_table.get("minimum_charge_minor", 0)))
-            permille = int(spec.rate_table.get("fuel_surcharge_permille", 0))
+            base = max(price, int(_field(spec.rate_table, "minimum_charge_minor", 0)))
+            permille = int(_field(spec.rate_table, "fuel_surcharge_permille", 0))
             return base + -(-base * permille // 1000)
     raise MalformedResult(
         f"container {spec.id!r} bills at {grams} g, above its rate table's last bracket "
@@ -2679,10 +2818,10 @@ def _check_objective(request: dict, result: dict, containers: dict[str, Containe
                      items: dict[str, ItemSpec], clearance: int, issues: list[Issue],
                      fabricated: dict[str, ContainerSpec] | None = None) -> list[int]:
     """Check the reported score against the recomputed one; return the reported score."""
-    configuration = request.get("configuration", {})
-    selected = configuration.get("objective", "default")
+    configuration = _configuration(request)
+    selected = _field(configuration, "objective", "default")
     reported_name = result.get("objective")
-    if ("objective" in configuration or reported_name is not None) and reported_name != selected:
+    if (configuration.get("objective") is not None or reported_name is not None) and reported_name != selected:
         issues.append(Issue(
             "objective_mismatch",
             f"reported {reported_name!r}, requested {selected!r}",
@@ -2701,7 +2840,7 @@ def _check_objective(request: dict, result: dict, containers: dict[str, Containe
 
 
 def _check_solver_selection(request: dict, result: dict, issues: list[Issue]) -> None:
-    selected = request.get("configuration", {}).get("solvers", [])
+    selected = _configuration(request).get("solvers", [])
     if not selected:
         return
     reported = result["algorithm"].get("solver")
@@ -2735,7 +2874,7 @@ def _check_groups(request: dict, result: dict, issues: list[Issue]) -> None:
     for raw in request["items"]:
         group = raw.get("group")
         if group is not None:
-            expected[group] = expected.get(group, 0) + raw.get("quantity", 1)
+            expected[group] = expected.get(group, 0) + _field(raw, "quantity", 1)
     for group in sorted(located):
         where = located[group]
         if len(where) > 1:
@@ -2979,7 +3118,7 @@ def _stated_bound(request: dict, status: Any, items: dict[str, ItemSpec],
                   containers: dict[str, ContainerSpec]) -> tuple[tuple[int, ...] | None, str]:
     """The bound in the objective's score order, or `None` with the reason none is stated
     (docs/OPTIMALITY-GAP.md § 1.5)."""
-    objective_name = request.get("configuration", {}).get("objective", "default")
+    objective_name = _field(_configuration(request), "objective", "default")
     order = BOUND_ORDERS.get(objective_name)
     if order is None:
         return None, f"objective {objective_name!r} has no bound"
@@ -2994,7 +3133,7 @@ def _stated_bound(request: dict, status: Any, items: dict[str, ItemSpec],
     if bound is None:
         return None, "the request is past a declared ceiling"
     if objective_name in BILLED_BOUND_OBJECTIVES:
-        billed = _billed_term(objective_name, request.get("configuration", {}), containers,
+        billed = _billed_term(objective_name, _configuration(request), containers,
                               volumes, weights, shrinks, bound)
         if billed is None:
             return None, "no priceable inventory carries a packing that attains the count bound"
@@ -3100,8 +3239,8 @@ def _billed_term(objective: str, configuration: dict, containers: dict[str, Cont
     cheapest, by_weight, by_items = [], [], []
     for floor, spec in zip(floors, specs):
         table = spec.rate_table or {"weight_brackets_g": [], "prices_minor": []}
-        minimum = int(table.get("minimum_charge_minor", 0))
-        permille = int(table.get("fuel_surcharge_permille", 0))
+        minimum = int(_field(table, "minimum_charge_minor", 0))
+        permille = int(_field(table, "fuel_surcharge_permille", 0))
         charges = []
         for grams, price in zip(table["weight_brackets_g"], table["prices_minor"]):
             limit = int(grams) * WEIGHT_TICKS["g"]

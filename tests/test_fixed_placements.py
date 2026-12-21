@@ -90,7 +90,9 @@ def test_only_fixed_placements_carry_the_flag():
 
 
 def test_a_request_without_fixed_placements_answers_as_before():
-    data = request()
+    # Two searches on the default clock may cut a start short at different points; an effort
+    # budget stops both at the same one, with a minute of clock as a fuse.
+    data = request(configuration={"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 100000}})
     del data["fixed_placements"]
     empty = copy.deepcopy(data)
     empty["fixed_placements"] = []
@@ -268,7 +270,6 @@ def test_rebalancing_never_moves_a_fixed_item():
     ([fixed(instance=1.5)], "fixed_placements[0].container_instance counts from 1"),
     ([fixed(instance=2**53)], "fixed_placements[0].container_instance counts from 1"),
     ([fixed(position=["100", "0", "0"])], "fixed_placements[0].position is a point object"),
-    ([fixed(position=None)], "fixed_placements[0].position is a point object"),
     ([fixed(position={"w": "5"})], 'fixed_placements[0].position cannot carry ["w"]'),
     ([fixed(position={"y": True})], "fixed_placements[0].position.y is a measure"),
 ])
@@ -282,6 +283,17 @@ def test_null_fixed_placements_and_an_integral_float_instance_are_accepted(place
     if placements is None:
         data["fixed_placements"] = None
     assert pack_from_dict(data)["status"] != "error"
+
+
+@pytest.mark.parametrize("key", ["container_instance", "position"])
+def test_a_null_instance_or_position_is_the_default(key):
+    # F-11: null in an optional field is its default (docs/ERRORS.md), here instance 1 and the origin.
+    stated = fixed()
+    del stated[key]
+    nulled = {**stated, key: None}
+    absent = without_durations(pack_from_dict(request(placements=[stated])))
+    assert absent["status"] != "error"
+    assert without_durations(pack_from_dict(request(placements=[nulled]))) == absent
 
 
 def test_an_unknown_item_type_is_quoted_as_json():

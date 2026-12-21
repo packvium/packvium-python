@@ -148,15 +148,16 @@ def effective_volume_ticks3(
     )
 
 
-def ratio_to_ppm(ratio: float) -> int:
+def ratio_to_ppm(ratio: float | int) -> int:
     """The existing public ratio rule, `floor(ratio * 1000000 + 0.5)`, applied once.
 
     Applied once and at the boundary, so the float a caller supplied never reaches the
-    geometry: everything downstream of this function is an integer.
+    geometry: everything downstream of this function is an integer. The range is judged on the
+    number as given, before `float()`, which an integer past a double's range would overflow.
     """
-    if not 0.0 <= ratio <= 1.0:
+    if not 0 <= ratio <= 1:
         # Below zero is the schema's floor; the schema sets no ceiling, so above one stays the
         # catch-all `invalid_value` every engine answers.
         raise refused("below_minimum" if ratio < 0 else "invalid_value",
                       "compression_ratio must be between zero and one")
-    return int(ratio * PPM + 0.5)
+    return int(float(ratio) * PPM + 0.5)

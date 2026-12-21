@@ -78,6 +78,10 @@ class Recommendation:
     rollback_plan: str
 
     def __post_init__(self) -> None:
+        # A caller's list is copied, so changing it later cannot change this value.
+        object.__setattr__(self, "supporting_order_ids", tuple(self.supporting_order_ids))
+        object.__setattr__(self, "expected_deltas", tuple(self.expected_deltas))
+        object.__setattr__(self, "constraints", tuple(self.constraints))
         if not self.recommendation_id:
             raise ValueError("recommendation_id is required")
         if not self.proposal:

@@ -11,10 +11,10 @@ alone, not only on the machine that first saw it.
 
 from __future__ import annotations
 
+import concurrent.futures as futures_module
 import random
 
 import pytest
-import packvium.solvers as solvers_module
 
 from packvium import (Dimensions, EffortBudget, Length, PackingConfig, PackingStatus,
                          pack_from_dict)
@@ -298,7 +298,7 @@ def test_parallel_starts_falls_back_when_the_host_denies_process_pool_access(mon
     def denied_process_pool(*, max_workers):
         raise PermissionError("process semaphores are unavailable")
 
-    monkeypatch.setattr(solvers_module, "ProcessPoolExecutor", denied_process_pool)
+    monkeypatch.setattr(futures_module, "ProcessPoolExecutor", denied_process_pool)
 
     assert chosen_answer(pack(items, containers, concurrent).to_dict()) == baseline
 
@@ -347,7 +347,7 @@ def test_concurrent_portfolio_is_exercised_without_host_semaphores(monkeypatch):
     )
     baseline = chosen_answer(pack(items, containers, sequential).to_dict())
 
-    monkeypatch.setattr(solvers_module, "ProcessPoolExecutor", InlineProcessPool)
+    monkeypatch.setattr(futures_module, "ProcessPoolExecutor", InlineProcessPool)
 
     assert chosen_answer(pack(items, containers, concurrent).to_dict()) == baseline
     assert worker_counts[0] == 1  # capability probe

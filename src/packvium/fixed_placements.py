@@ -107,10 +107,12 @@ def _require_entry_shape(entry: Any, where: str, field: str, unit: str,
         if not isinstance(entry[name], str) or not entry[name]:
             raise _malformed(f"{where}.{name} is a non-empty string", f"{field}/{name}")
     require_orientation(entry["orientation"], entry["item_type"] in hull_types, where, f"{field}/orientation")
-    instance = json_integer(entry.get("container_instance", 1))
+    # A null instance or position is the default, as for every optional field (docs/ERRORS.md).
+    stated_instance = entry.get("container_instance")
+    instance = 1 if stated_instance is None else json_integer(stated_instance)
     if instance is None or instance < 1:
         raise _malformed(f"{where}.container_instance counts from 1", f"{field}/container_instance")
-    position = entry.get("position", {})
+    position = {} if entry.get("position") is None else entry["position"]
     require_point_shape(position, f"{where}.position", f"{field}/position", _malformed)
     for axis in _AXES:
         if axis in position:

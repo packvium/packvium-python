@@ -44,3 +44,23 @@ def assert_sound(result, items, containers, **kwargs) -> None:
     assert len(placed) == len(set(placed)), "an item instance was packed twice"
     expected = {instance.id for one in items for instance in one.instances()}
     assert set(placed) | {u.instance.id for u in result.unpacked} == expected, "items were lost"
+
+
+def one_box_score() -> tuple[int, ...]:
+    """The score a packer really emits for one box under a billed-weight objective.
+
+    Its second component is 3,628,738,960,000,000,000, an exact integer far past 2^53 that a
+    caller reads from the result and may store as a metric or an event's objective score. It is
+    taken from the real answer, not typed in, so a change to the score changes the test."""
+    from packvium.serialization import pack_from_dict
+
+    result = pack_from_dict({
+        "items": [{"id": "cube", "quantity": 3, "weight": "1000",
+                   "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+        "containers": [{"id": "box", "quantity": 1,
+                        "inner_dimensions": {"length": "1000", "width": "1000", "height": "1000"}}],
+        "configuration": {"solver_profile": "fast", "objective": "shipping_cost", "max_containers": 1,
+                          "dimensional_weight_divisor": 1, "dimensional_weight_length_unit": "mm",
+                          "dimensional_weight_weight_unit": "lb"},
+    })
+    return tuple(result["score"])

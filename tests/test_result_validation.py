@@ -60,6 +60,45 @@ def test_a_result_of_the_wrong_shape_is_refused_rather_than_judged() -> None:
         validate(REQUEST, {"containers": "none"})
 
 
+@pytest.mark.parametrize("item, container, message", [
+    ({"id": None}, {}, "an item id must be a string, got NoneType"),
+    ({"id": 5}, {}, "an item id must be a string, got int"),
+    ({"tags": [None]}, {}, "tags must be a string, got NoneType"),
+    ({"tags": "ab"}, {}, "tags must be a list, got str"),
+    ({"eligible_container_tags": [5]}, {}, "eligible_container_tags must be a string, got int"),
+    ({"incompatible_tags": ["a", None]}, {}, "incompatible_tags must be a string, got NoneType"),
+    ({"accepts_stacking_groups": [1]}, {}, "accepts_stacking_groups must be a string, got int"),
+    ({}, {"tags": [None]}, "tags must be a string, got NoneType"),
+])
+def test_an_item_id_or_tag_that_is_not_a_string_is_refused_as_shape(item, container, message) -> None:
+    """F-12: every engine refuses such a request; judging it would key an item no engine reads."""
+    result = pack_from_dict(REQUEST)
+    request = copy.deepcopy(REQUEST)
+    request["items"][0].update(item)
+    request["containers"][0].update(container)
+    with pytest.raises(TypeError, match=rf"^{message}$"):
+        validate(request, result)
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda r: r["items"][0].update(allowed_rotations={"0": "LWH"}), "allowed_rotations must be a list, got dict"),
+    (lambda r: r["containers"][0].update(access_directions={"0": "+x"}), "access_directions must be a list, got dict"),
+    (lambda r: r.setdefault("configuration", {}).update(solvers={"0": "grid"}),
+     "configuration.solvers must be a list, got dict"),
+    (lambda r: r["containers"][0].update(rate_table={"weight_brackets_g": {"0": 1000}, "prices_minor": [500]}),
+     "rate_table.weight_brackets_g must be a list, got dict"),
+    (lambda r: r["containers"][0].update(rate_table={"weight_brackets_g": [1000], "prices_minor": {"0": 500}}),
+     "rate_table.prices_minor must be a list, got dict"),
+])
+def test_a_list_field_written_as_an_object_keyed_by_index_is_refused_as_shape(edit, message) -> None:
+    """F-13: every engine refuses it; iterating it would read its keys as the list."""
+    result = pack_from_dict(REQUEST)
+    request = copy.deepcopy(REQUEST)
+    edit(request)
+    with pytest.raises(TypeError, match=rf"^{message}$"):
+        validate(request, result)
+
+
 @pytest.mark.parametrize("units, key", [({"length": "mm", "weight": "kg"}, "weight"),
                                          ({"zeta": None, "alpha": "x", "length": "mm"}, "alpha")])
 def test_a_units_key_other_than_length_is_a_contract_break(units, key) -> None:
@@ -505,3 +544,109 @@ def test_a_row_toward_one_door_unloads_nearest_first_and_validates():
     result = pack_from_dict(request)
     assert len(result["containers"][0]["placements"]) == 3
     assert validate(request, result) == []
+
+
+def _policy_request(rules: list[dict], items: list[tuple[str, list[str], int]]) -> dict:
+    return {
+        "items": [{"id": item_id, "tags": tags, "quantity": quantity,
+                   "dimensions": {"length": "10", "width": "10", "height": "10"}}
+                  for item_id, tags, quantity in items],
+        "containers": [{"id": "box", "tags": ["cold"],
+                        "inner_dimensions": {"length": "40", "width": "40", "height": "40"}}],
+        "policy": {"as_of": 100, "shipment": {"carrier": "ups"}, "rules": rules},
+    }
+
+
+def _rule(rule_id: str, form: str, body: dict, **fields: object) -> dict:
+    return {"id": rule_id, "version": 1, "effective_at": 0, "priority": 0, form: body, **fields}
+
+
+MIXED = [("acid", ["hazmat"], 2), ("bread", ["food"], 2), ("kit", ["hazmat", "food"], 1)]
+
+
+def _broken(rules: list[dict], items: list[tuple[str, list[str], int]] = MIXED) -> list[str]:
+    """The policy issues on a result packed without the policy, every item in one box."""
+    request = _policy_request(rules, items)
+    result = pack_from_dict({key: value for key, value in request.items() if key != "policy"})
+    return [issue.detail for issue in validate(request, result) if issue.code == "policy_rule_broken"]
+
+
+@pytest.mark.parametrize("rule, detail", [
+    (_rule("apart", "separate_tags", {"tag": "hazmat", "from_tag": "food"}),
+     "box#1: apart@1: hazmat shares a container with food"),
+    (_rule("box", "require_container_tag", {"item_tag": "hazmat", "container_tag": "hazmat-ok"}),
+     "box#1: box@1: 3 item(s) tagged hazmat in a container not tagged hazmat-ok"),
+    (_rule("cap", "limit_tag_per_container", {"tag": "hazmat", "max": 2}),
+     "box#1: cap@1: 3 item(s) tagged hazmat > max 2"),
+])
+def test_a_result_that_breaks_a_policy_rule_is_reported_with_its_citation(rule, detail) -> None:
+    """The validator re-checks the request's policy against the result."""
+    assert _broken([rule]) == [detail]
+
+
+def test_kept_rules_superseded_versions_and_other_shipments_raise_nothing() -> None:
+    assert _broken([
+        _rule("cold", "require_container_tag", {"item_tag": "food", "container_tag": "cold"}),
+        _rule("cap", "limit_tag_per_container", {"tag": "hazmat", "max": 0}),
+        _rule("cap", "limit_tag_per_container", {"tag": "hazmat", "max": 5}, version=2, effective_at=50),
+        _rule("cap", "limit_tag_per_container", {"tag": "hazmat", "max": 0}, version=3, effective_at=200),
+        _rule("dhl", "separate_tags", {"tag": "hazmat", "from_tag": "food"}, applies_to={"carrier": "dhl"}),
+    ]) == []
+
+
+def test_an_item_carrying_both_separated_tags_alone_keeps_the_rule() -> None:
+    assert _broken([_rule("apart", "separate_tags", {"tag": "hazmat", "from_tag": "food"})],
+                   [("kit", ["hazmat", "food"], 1)]) == []
+
+
+def test_an_unreadable_rule_is_skipped_and_breaches_are_cited_highest_priority_first() -> None:
+    unreadable = {"id": "no-version", "effective_at": 0, "priority": 0,
+                  "limit_tag_per_container": {"tag": "hazmat", "max": 0}}
+    assert _broken([
+        unreadable,
+        _rule("b-low", "separate_tags", {"tag": "hazmat", "from_tag": "food"}),
+        _rule("a-low", "limit_tag_per_container", {"tag": "food", "max": 0}),
+        _rule("z-high", "separate_tags", {"tag": "hazmat", "from_tag": "hazmat"}, priority=9),
+    ]) == [
+        "box#1: z-high@1: hazmat shares a container with hazmat",
+        "box#1: a-low@1: 3 item(s) tagged food > max 0",
+        "box#1: b-low@1: hazmat shares a container with food",
+    ]
+
+
+@pytest.mark.parametrize("unreadable", [
+    "not-a-rule",
+    _rule("form-not-object", "limit_tag_per_container", "hazmat"),
+    _rule("form-extra-key", "limit_tag_per_container", {"tag": "hazmat", "max": 0, "note": "x"}),
+    _rule("negative-max", "limit_tag_per_container", {"tag": "hazmat", "max": -1}),
+    _rule("unknown-fact", "limit_tag_per_container", {"tag": "hazmat", "max": 0},
+          applies_to={"planet": "mars"}),
+], ids=["not-an-object", "form-not-object", "form-extra-key", "negative-max", "unknown-fact"])
+def test_every_unreadable_rule_shape_is_skipped(unreadable: object) -> None:
+    kept = _rule("kept", "limit_tag_per_container", {"tag": "food", "max": 0})
+    assert _broken([unreadable, kept]) == ["box#1: kept@1: 3 item(s) tagged food > max 0"]
+
+
+def test_a_one_tick_change_past_two_to_the_fifty_third_is_an_issue():
+    # The one-box control of the 2026-12-19 audit bills 3628738960000000000
+    # ticks. The reference judges that score by its exact digits, so a single tick either
+    # way is caught, as the JavaScript fallback and the native validators now do too.
+    import copy
+    from packvium import pack_from_dict
+    from packvium.result_validation import validate as validate_result
+    request = {
+        "items": [{"id": "cube", "quantity": 3, "weight": "1000",
+                   "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+        "containers": [{"id": "box", "quantity": 1,
+                        "inner_dimensions": {"length": "1000", "width": "1000", "height": "1000"}}],
+        "configuration": {"solver_profile": "fast", "objective": "shipping_cost", "max_containers": 1,
+                          "dimensional_weight_divisor": 1,
+                          "dimensional_weight_length_unit": "mm", "dimensional_weight_weight_unit": "lb"},
+    }
+    result = pack_from_dict(copy.deepcopy(request))
+    assert result["score"][1] == 3628738960000000000
+    assert validate_result(request, result) == []
+    for tick in (1, -1):
+        mutated = copy.deepcopy(result)
+        mutated["score"][1] += tick
+        assert validate_result(request, mutated), tick

@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, Mapping, Tuple
 
 from .outcomes import OutcomeEvent, OutcomeEventType, OutcomeLedger
-from .revisions import FORMAT, PlanRevisionError, document_digest
+from .revisions import admitted_events, document_digest
 
 __all__ = ["record_revision", "revision_outcome_events"]
 
@@ -33,19 +33,22 @@ def revision_outcome_events(
     decision_id: str,
     recorded_at: int,
 ) -> Tuple[OutcomeEvent, ...]:
-    """The ledger events one revision's exceptions become. The root records none."""
-    if not isinstance(revision, Mapping) or revision.get("format") != FORMAT:
-        raise PlanRevisionError("invalid_revision", f"not a {FORMAT} document")
+    """The ledger events one revision's exceptions become. The root records none.
+
+    The revision passes the reader's guard before any event is derived, so a document the
+    reader refuses raises `PlanRevisionError` here too, and the event id spells the admitted
+    integer sequence: `#1` for a sequence written `1.0`."""
+    events = admitted_events(revision)
     digest = document_digest(revision)
     return tuple(
         OutcomeEvent(
-            event_id=f"{decision_id}@{digest}#{event['sequence']}",
+            event_id=f"{decision_id}@{digest}#{sequence}",
             decision_id=decision_id,
             event_type=_TYPES[event["type"]],
             payload=_PAYLOADS[event["type"]](event),
             recorded_at=recorded_at,
         )
-        for event in revision["events"]
+        for sequence, event in events
     )
 
 

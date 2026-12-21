@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse, json, sys
+from .request_text import loads_request
 from .serialization import pack_from_dict
 
 def main() -> int:
@@ -8,7 +9,7 @@ def main() -> int:
     parser.add_argument("-o", "--output")
     args = parser.parse_args()
     with (open(args.input, encoding="utf-8") if args.input else sys.stdin) as source:
-        result = pack_from_dict(json.load(source))
+        result = pack_from_dict(loads_request(source.read()))
     encoded = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as target: target.write(encoded + "\n")

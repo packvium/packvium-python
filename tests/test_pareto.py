@@ -14,6 +14,7 @@ instead of picking.
 from __future__ import annotations
 
 import pytest
+from support import one_box_score
 
 from packvium.pareto import (
     CandidateResult,
@@ -27,6 +28,7 @@ from packvium.pareto import (
 
 #: Cost is cheaper-is-better, utilisation is higher-is-better. Stating both directions is
 #: mandatory in this module, so every test carries them.
+ONE_BOX = 3628738960000000000
 DIRECTIONS = {"cost": False, "utilisation": True}
 
 
@@ -87,6 +89,25 @@ class TestDominance:
             dominates({"cost": float("nan")}, {"cost": 1.0}, {"cost": False})
         with pytest.raises(NonFiniteMetricError, match="right candidate.*cost"):
             dominates({"cost": 1.0}, {"cost": float("nan")}, {"cost": False})
+
+    @pytest.mark.parametrize("value", ["10", None, True, False, [1]])
+    def test_a_metric_that_is_not_a_number_is_refused_by_name(self, value):
+        """Refused with the dominance error, as in every engine, rather than a
+        `TypeError` from the comparison -- and a bool is not read as 0 or 1."""
+        with pytest.raises(NonFiniteMetricError, match="^left candidate: metric 'cost' is not a number$"):
+            dominates({"cost": value}, {"cost": 1.0}, {"cost": False})
+        with pytest.raises(NonFiniteMetricError, match="^a on profile p: metric 'cost' is not a number$"):
+            CandidateResult(profile="p", engine="a", metrics={"cost": value})
+
+    def test_the_refusal_names_the_first_bad_axis_in_code_point_order(self):
+        """The axis named does not depend on how the mapping was built."""
+        bad = {"b": float("nan"), "\U0001F600": float("nan"), "\uFF5E": float("nan"), "10": float("nan")}
+        good = dict.fromkeys(bad, 1.0)
+        with pytest.raises(NonFiniteMetricError, match="^left candidate: metric '10' is NaN"):
+            dominates(bad, good, {"b": True})
+        del bad["10"], bad["b"]
+        with pytest.raises(NonFiniteMetricError, match="^left candidate: metric '\uFF5E' is NaN"):
+            dominates(bad, good, {"\uFF5E": True})
 
     def test_infinities_compare_as_the_ends_of_the_number_line(self):
         """Deliberately allowed: a caller encoding "unpriceable" as an infinite cost gets
@@ -186,7 +207,8 @@ def test_prepared_frontiers_match_independent_pairwise_comparison():
     import random
 
     rng = random.Random(914)
-    values = [-float('inf'), -(10 ** 100), -1, -0.0, 0, 1, 10 ** 100, float('inf')]
+    # The exact range's own edges: an integral metric past them is refused (D-6).
+    values = [-float('inf'), -(2 ** 53 - 1), -1, -0.0, 0, 1, 2 ** 53 - 1, float('inf')]
     for dimension in (1, 2, 3, 5):
         for scene in range(30):
             directions = {f'axis{i}': bool(rng.randrange(2)) for i in range(dimension)}
@@ -199,3 +221,95 @@ def test_prepared_frontiers_match_independent_pairwise_comparison():
             assert report.pareto_optimal == expected
             assert report.dominated == tuple(sorted(set(c.engine for c in candidates) - set(expected)))
             assert generate_report(list(reversed(candidates)), directions) == (report,)
+
+
+class TestEveryFiniteMetricIsAdmittedAndComparedExactly:
+    """, the owner's decision of 2026-12-19: no range refusal, exact mathematical value.
+
+    Replaces 's `TestAMetricOutsideTheExactRangeIsRefused`, which pinned the refusal of
+    2^53, 1e300 and a float against an integer past the range."""
+
+    @pytest.mark.parametrize("value", [2 ** 53, -(2 ** 53), 2 ** 53 + 1, -(2 ** 53) - 1, 3628738960000000000,
+                                       3628738960000000001, 2 ** 63 - 1, 2 ** 200,
+                                       float(2 ** 53), -float(2 ** 53), 1e300, 3628738960000000000.0])
+    def test_it_is_admitted_unchanged(self, value):
+        metrics = CandidateResult("p", "e", {"cost": value}).metrics
+        assert metrics["cost"] == value
+        assert type(metrics["cost"]) is type(value)
+
+    @pytest.mark.parametrize("value", [2 ** 53 - 1, -(2 ** 53 - 1), 0.5, float("inf"), -float("inf")])
+    def test_the_edges_and_infinities_are_admitted(self, value):
+        CandidateResult("p", "e", {"cost": value})
+
+    def test_the_real_one_box_score_is_a_metric_as_an_int_and_as_a_float(self):
+        score = one_box_score()[1]
+        assert score == 3628738960000000000
+        assert CandidateResult("fast", "test", {"cost": score}).metrics["cost"] == score
+        assert CandidateResult("fast", "test", {"cost": float(score)}).metrics["cost"] == score
+
+    @pytest.mark.parametrize("smaller, larger", [
+        (2 ** 53 - 1, 2 ** 53), (2 ** 53, 2 ** 53 + 1), (-(2 ** 53) - 1, -(2 ** 53)),
+        (3628738960000000000, 3628738960000000001), (2 ** 53 - 1, 3628738960000000000),
+        (-3628738960000000000, -(2 ** 53 - 1)),
+        # An integer against a float: the float is exact, so the order is the mathematical one.
+        (float(2 ** 53), 2 ** 53 + 1), (-(2 ** 53) - 1, -float(2 ** 53)), (float(2 ** 53), float(2 ** 53) * 2),
+        (2 ** 53 + 1, float(2 ** 53 + 2)), (float(ONE_BOX), ONE_BOX + 1), (ONE_BOX - 1, float(ONE_BOX) + 1.0 + 2 ** 10),
+        (2.5, 2 ** 53 + 1), (2 ** 53 + 1, float("inf")), (-float("inf"), -(2 ** 53) - 1)])
+    def test_values_are_ordered_by_exact_value(self, smaller, larger):
+        lower_is_better = {"cost": False}
+        assert dominates({"cost": smaller}, {"cost": larger}, lower_is_better)
+        assert not dominates({"cost": larger}, {"cost": smaller}, lower_is_better)
+        assert not dominates({"cost": larger}, {"cost": larger}, lower_is_better)
+
+    @pytest.mark.parametrize("integer, number", [(2 ** 60, float(2 ** 60)), (ONE_BOX, float(ONE_BOX)),
+                                                 (5, 5.0), (-(2 ** 53), -float(2 ** 53))])
+    def test_a_float_equal_to_an_integer_ties_it(self, integer, number):
+        lower_is_better = {"cost": False}
+        assert not dominates({"cost": integer}, {"cost": number}, lower_is_better)
+        assert not dominates({"cost": number}, {"cost": integer}, lower_is_better)
+
+    def test_a_report_ranks_by_exact_value(self):
+        candidates = [CandidateResult("p", "a", {"cost": ONE_BOX + 1}),
+                      CandidateResult("p", "b", {"cost": float(ONE_BOX)}),
+                      CandidateResult("p", "c", {"cost": ONE_BOX})]
+        report, = generate_report(candidates, {"cost": False})
+        assert report.pareto_optimal == ("b", "c")
+        assert report.dominated == ("a",)
+
+    def test_a_non_number_beside_a_big_integer_names_the_first_axis_in_order(self):
+        with pytest.raises(NonFiniteMetricError, match="metric 'a' is not a number"):
+            CandidateResult("p", "e", {"b": ONE_BOX, "a": "bad"})
+
+    def test_nan_is_still_refused_beside_a_big_integer(self):
+        with pytest.raises(NonFiniteMetricError, match="metric 'a' is NaN"):
+            CandidateResult("p", "e", {"b": ONE_BOX, "a": float("nan")})
+
+
+def test_a_candidate_keeps_its_own_metrics():
+    metrics = {"cost": 1}
+    candidate = CandidateResult("p", "e", metrics)
+    metrics["cost"] = 2
+    assert candidate.metrics["cost"] == 1
+    with pytest.raises(TypeError):
+        candidate.metrics["cost"] = 3  # type: ignore[index]
+
+
+def test_a_report_keeps_its_own_engine_lists():
+    optimal, dominated = ["a"], ["b"]
+    report = ProfileReport("p", optimal, dominated, winner="a")  # type: ignore[arg-type]
+    optimal.append("c")
+    dominated.clear()
+    assert (report.pareto_optimal, report.dominated) == (("a",), ("b",))
+
+
+def test_a_candidate_keeps_the_dict_behaviour_of_1_13():
+    import copy, dataclasses, json, pickle
+    from packvium.pareto import CandidateResult
+    candidate = CandidateResult("fast", "python", {"cost": 3628738960000000000, "time": 1.5})
+    assert isinstance(candidate.metrics, dict)
+    assert json.loads(json.dumps(candidate.metrics)) == {"cost": 3628738960000000000, "time": 1.5}
+    assert copy.deepcopy(candidate) == candidate
+    assert pickle.loads(pickle.dumps(candidate)) == candidate
+    assert dataclasses.asdict(candidate)["metrics"]["cost"] == 3628738960000000000
+    with pytest.raises(TypeError):
+        candidate.metrics["cost"] = 0  # type: ignore[index]

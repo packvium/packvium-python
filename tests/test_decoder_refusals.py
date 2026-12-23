@@ -130,7 +130,7 @@ def test_a_duplicate_catalog_id_is_refused_as_ambiguous():
 
 @pytest.mark.parametrize("field,value", [
     ("version", 0), ("version", -1), ("effective_at", -1), ("resolved_at", -1),
-    ("version", True), ("version", 1.0), ("effective_at", "0"),
+    ("version", True), ("version", 1.5), ("effective_at", "0"),
 ])
 def test_out_of_range_or_mistyped_catalog_numbers_are_refused(field, value):
     """`True` is the one worth spelling out: it is an `int` in Python and `True >= 1`, so

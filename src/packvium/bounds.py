@@ -110,6 +110,10 @@ OBJECTIVE_ORDERS: Dict[str, Tuple["int | str", ...]] = {
     "lowest_landed_cost": (0, "landed_charge", 1, 3, 4),
 }
 
+#: The positions of `compute`'s vector that only rank packings of equal count and cost: unused
+#: volume and stack height.
+GEOMETRIC_TIE_BREAKS = (3, 4)
+
 #: The objectives whose own key is what a carrier bills, which needs the configuration's
 #: dimensional-weight divisor and units as well as the request.
 BILLED_OBJECTIVES = ("shipping_cost", "lowest_landed_cost")

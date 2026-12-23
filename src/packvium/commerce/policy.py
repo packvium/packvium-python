@@ -39,7 +39,7 @@ from __future__ import annotations
 
 from .._compat import dataclass
 from enum import Enum
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Container, Iterable, Mapping, Optional, Sequence
 
 
 # --------------------------------------------------------------------------------- errors
@@ -165,6 +165,9 @@ class PolicyPredicate:
 
 
 def _contains(haystack: Any, needle: Any) -> bool:
+    if not isinstance(haystack, Container):
+        # Asked only once the rule is reached. An answer here would let `not_in 5` allow anything.
+        raise UnsupportedPredicateError("an in/not_in predicate needs a list, object or string value")
     if isinstance(haystack, (str, Mapping)) and not isinstance(needle, str):
         return False
     return needle in haystack

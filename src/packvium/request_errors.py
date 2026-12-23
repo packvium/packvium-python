@@ -366,6 +366,27 @@ def _check_container(raw: Any, where: str, unit: str, measures: ParsedMeasures,
               lambda v, f: _made_to_measure(container, v, f, where, unit, measures))
     _optional(container, "pallet_overhang_limit", where,
               lambda v, f: _pallet_overhang_limit(container, v, f, unit, measures))
+    _optional(container, "axles", where, lambda v, f: _axles(
+        v, f, unit, measures, _ticks(container["inner_dimensions"], unit, measures)[0]))
+
+
+def _axles(raw: Any, field: str, unit: str, measures: ParsedMeasures, length: int) -> None:
+    """The front and the rear axle, in that order, on the container's own length. O(1).
+
+    Run last of the container fields, so an existing error always wins."""
+    axles = _list(raw, field)
+    if len(axles) != 2:
+        raise InvalidRequestError("invalid_value", field, "must list exactly the front and the rear axle")
+    for index, entry in enumerate(axles):
+        at = pointer_join(field, index)
+        axle = _object(entry, at)
+        _measure(_required(axle, "position", at), pointer_join(at, "position"), Length, unit, measures)
+        _optional(axle, "max_load", at, lambda v, f: _measure(v, f, Weight, "g", measures))
+    front, rear = (measures.read(Length, axle["position"], unit).ticks for axle in axles)
+    if front >= rear:
+        raise InvalidRequestError("invalid_value", field, "must place the front axle nearer the origin than the rear axle")
+    if rear > length:
+        raise InvalidRequestError("invalid_value", field, "must lie within inner_dimensions length")
 
 
 def _pallet_overhang_limit(container: Mapping[str, Any], raw: Any, field: str, unit: str,

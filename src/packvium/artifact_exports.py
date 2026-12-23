@@ -54,30 +54,30 @@ def export_json(artifact: Mapping[str, Any]) -> str:
 
 def export_csv(artifact: Mapping[str, Any]) -> str:
     document = _require(artifact)
-    work_order = document["work_order"]
+    work_order = _member(document, "work_order")
     rows: List[Sequence[Any]] = [CSV_COLUMNS]
-    for container in work_order["containers"]:
-        for line in container["lines"]:
-            reference = line["placement"]
-            ticks = reference["position_ticks"]
-            position, dimensions = line["position"], line["dimensions"]
+    for container in _entries(_member(work_order, "containers")):
+        for line in _entries(_member(container, "lines")):
+            reference = _member(line, "placement")
+            ticks = _member(reference, "position_ticks")
+            position, dimensions = _member(line, "position"), _member(line, "dimensions")
             rows.append((
-                "step", reference["container_index"], container["container_type"], line.get("sequence"),
-                reference["item_type"], reference["orientation"], ticks["x"], ticks["y"], ticks["z"],
-                position["x"], position["y"], position["z"],
-                dimensions["length"], dimensions["width"], dimensions["height"], work_order["length_unit"],
+                "step", _member(reference, "container_index"), _member(container, "container_type"), line.get("sequence"),
+                _member(reference, "item_type"), _member(reference, "orientation"), _member(ticks, "x"), _member(ticks, "y"), _member(ticks, "z"),
+                _member(position, "x"), _member(position, "y"), _member(position, "z"),
+                _member(dimensions, "length"), _member(dimensions, "width"), _member(dimensions, "height"), _member(work_order, "length_unit"),
                 None, None,
             ))
-    for unplaced in document["plan"]["unplaced"]:
-        facts = unplaced["facts"]
-        rows.append(("unplaced", None, None, None, facts["item_type"], None, None, None, None,
-                     None, None, None, None, None, None, None, facts["reason"], facts["proof_level"]))
+    for unplaced in _entries(_member(_member(document, "plan"), "unplaced")):
+        facts = _member(unplaced, "facts")
+        rows.append(("unplaced", None, None, None, _member(facts, "item_type"), None, None, None, None,
+                     None, None, None, None, None, None, None, _member(facts, "reason"), _member(facts, "proof_level")))
     return "".join(",".join(_csv_field(value) for value in row) + "\r\n" for row in rows)
 
 
 def export_work_order_html(artifact: Mapping[str, Any]) -> str:
     document = _require(artifact)
-    plan, work_order, provenance = document["plan"], document["work_order"], document["provenance"]
+    plan, work_order, provenance = _member(document, "plan"), _member(document, "work_order"), _member(document, "provenance")
     lines = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -92,9 +92,9 @@ def export_work_order_html(artifact: Mapping[str, Any]) -> str:
         *_fact_rows(document, plan, provenance),
         "</table>",
     ]
-    for plan_container, container in zip(plan["containers"], work_order["containers"]):
+    for plan_container, container in zip(_entries(_member(plan, "containers")), _entries(_member(work_order, "containers"))):
         lines.extend(_container_section(plan_container, container, work_order))
-    lines.extend(_unplaced_section(plan["unplaced"]))
+    lines.extend(_unplaced_section(_entries(_member(plan, "unplaced"))))
     lines.extend(["</body>", "</html>"])
     return "\n".join(lines) + "\n"
 
@@ -103,41 +103,43 @@ def export_work_order_html(artifact: Mapping[str, Any]) -> str:
 
 
 def _fact_rows(document: Mapping[str, Any], plan: Mapping[str, Any], provenance: Mapping[str, Any]) -> List[str]:
-    facts, replay, solver = plan["facts"], provenance["replay"], provenance["solver"]
-    feasibility = facts["feasibility"]
-    replay_text = _escape(replay["level"]) + (f" ({_escape(replay['because'])})" if replay["because"] else "")
+    facts, replay, solver = _member(plan, "facts"), _member(provenance, "replay"), _member(provenance, "solver")
+    feasibility = _member(facts, "feasibility")
+    replay_text = _escape(_member(replay, "level")) + (f" ({_escape(_member(replay, 'because'))})" if _member(replay, "because") else "")
     solver_text = (
-        f"{_escape(solver['profile'])} / {_escape(solver['solver'])} / seed {_escape(solver['seed'])}"
+        f"{_escape(_member(solver, 'profile'))} / {_escape(_member(solver, 'solver'))} / seed {_escape(_member(solver, 'seed'))}"
         if solver else _DASH
     )
-    catalogs = ", ".join(f"{_escape(catalog.get('catalog_id'))} v{_escape(catalog.get('version'))}"
-                         for catalog in provenance["catalog_versions_used"])
+    catalogs = ", ".join(
+        f"{_escape(catalog.get('catalog_id'))} v{_escape(catalog.get('version'))}"
+        for catalog in (entry if isinstance(entry, Mapping) else {}
+                        for entry in _entries(_member(provenance, "catalog_versions_used"))))
     rows = (
-        ("Status", _escape(facts["status"])),
-        ("Objective", _or_dash(plan["objective"])),
-        ("Containers", _escape(facts["container_count"])),
-        ("Score", "[" + ", ".join(_escape(term) for term in facts["score"]) + "]"),
+        ("Status", _escape(_member(facts, "status"))),
+        ("Objective", _or_dash(_member(plan, "objective"))),
+        ("Containers", _escape(_member(facts, "container_count"))),
+        ("Score", "[" + ", ".join(_escape(term) for term in _entries(_member(facts, "score"))) + "]"),
         ("Feasibility", _or_dash(feasibility.get("code") if isinstance(feasibility, Mapping) else None)),
         ("Replay", replay_text),
         ("Solver", solver_text),
         ("Catalogs", catalogs or _DASH),
-        ("Packvium", _escape(document["suite_version"])),
+        ("Packvium", _escape(_member(document, "suite_version"))),
     )
     return [f"<tr><td>{label}</td><td>{value}</td></tr>" for label, value in rows]
 
 
 def _container_section(plan_container: Mapping[str, Any], container: Mapping[str, Any],
                        work_order: Mapping[str, Any]) -> List[str]:
-    facts = plan_container["facts"]
-    weight_unit, length_unit = _escape(work_order["weight_unit"]), _escape(work_order["length_unit"])
+    facts = _member(plan_container, "facts")
+    weight_unit, length_unit = _escape(_member(work_order, "weight_unit")), _escape(_member(work_order, "length_unit"))
     lines = [
         '<section class="container">',
-        f"<h2>Container {_ordinal(container['container_index'])}: {_or_dash(container['container_type'])}</h2>",
-        f"<p>Payload {_escape(container['payload_weight'])} {weight_unit} &middot; "
-        f"Gross {_escape(container['gross_weight'])} {weight_unit} &middot; "
-        f"Utilization {_or_dash(facts['volume_utilization'])}</p>",
+        f"<h2>Container {_ordinal(_member(container, 'container_index'))}: {_or_dash(_member(container, 'container_type'))}</h2>",
+        f"<p>Payload {_escape(_member(container, 'payload_weight'))} {weight_unit} &middot; "
+        f"Gross {_escape(_member(container, 'gross_weight'))} {weight_unit} &middot; "
+        f"Utilization {_or_dash(_member(facts, 'volume_utilization'))}</p>",
     ]
-    if plan_container["order"] == "loading":
+    if _member(plan_container, "order") == "loading":
         lines.append("<p>Order: loading. Follow the steps in sequence.</p>")
     else:
         lines.append("<p>Order: unavailable. No safe loading order was supplied, so the steps are not numbered.</p>")
@@ -147,13 +149,13 @@ def _container_section(plan_container: Mapping[str, Any], container: Mapping[str
         f"<th>Size l &times; w &times; h ({length_unit})</th><th>Done</th></tr></thead>",
         "<tbody>",
     ])
-    for line in container["lines"]:
-        reference, position, size = line["placement"], line["position"], line["dimensions"]
+    for line in _entries(_member(container, "lines")):
+        reference, position, size = _member(line, "placement"), _member(line, "position"), _member(line, "dimensions")
         lines.append(
-            f"<tr><td>{_escape(line.get('sequence', ''))}</td><td>{_escape(reference['item_type'])}</td>"
-            f"<td>{_escape(reference['orientation'])}</td>"
-            f"<td>{_escape(position['x'])}, {_escape(position['y'])}, {_escape(position['z'])}</td>"
-            f"<td>{_escape(size['length'])} &times; {_escape(size['width'])} &times; {_escape(size['height'])}</td>"
+            f"<tr><td>{_escape(line.get('sequence', ''))}</td><td>{_escape(_member(reference, 'item_type'))}</td>"
+            f"<td>{_escape(_member(reference, 'orientation'))}</td>"
+            f"<td>{_escape(_member(position, 'x'))}, {_escape(_member(position, 'y'))}, {_escape(_member(position, 'z'))}</td>"
+            f"<td>{_escape(_member(size, 'length'))} &times; {_escape(_member(size, 'width'))} &times; {_escape(_member(size, 'height'))}</td>"
             "<td>&#9744;</td></tr>"
         )
     lines.extend(["</tbody>", "</table>", "</section>"])
@@ -168,11 +170,25 @@ def _unplaced_section(unplaced: Iterable[Mapping[str, Any]]) -> List[str]:
         return lines
     lines.extend(["<table>", "<thead><tr><th>Item</th><th>Reason</th><th>Proof</th></tr></thead>", "<tbody>"])
     for entry in entries:
-        facts = entry["facts"]
-        lines.append(f"<tr><td>{_or_dash(facts['item_type'])}</td><td>{_or_dash(facts['reason'])}</td>"
-                     f"<td>{_or_dash(facts['proof_level'])}</td></tr>")
+        facts = _member(entry, "facts")
+        lines.append(f"<tr><td>{_or_dash(_member(facts, 'item_type'))}</td><td>{_or_dash(_member(facts, 'reason'))}</td>"
+                     f"<td>{_or_dash(_member(facts, 'proof_level'))}</td></tr>")
     lines.extend(["</tbody>", "</table>", "</section>"])
     return lines
+
+
+def _member(value: Any, name: str) -> Any:
+    """A member a v1 document always has. Its absence means the document is not one this
+    exporter knows how to read, whatever its `format` says."""
+    if not isinstance(value, Mapping) or name not in value:
+        raise OperationalArtifactError("unknown_format", f"the document has no {name} where the format requires one")
+    return value[name]
+
+
+def _entries(value: Any) -> List[Any]:
+    if not isinstance(value, list):
+        raise OperationalArtifactError("unknown_format", "the document has an object where the format requires a list")
+    return value
 
 
 def _text(value: Any) -> str:

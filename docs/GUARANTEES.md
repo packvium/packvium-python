@@ -91,7 +91,7 @@ this library.
 
 ## Status of this release
 
-Version `1.14.0` freezes the public API. Field names, status codes, the objective vector and
+Version `1.14.1` freezes the public API. Field names, status codes, the objective vector and
 the numeric policy do not change without a major version. A caret or tilde constraint on `1.0`
 is enough, and an exact pin is not required.
 

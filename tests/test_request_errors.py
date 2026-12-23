@@ -505,3 +505,26 @@ def test_a_hull_of_33_vertices_is_refused_when_the_item_is_built_directly():
 
     assert (caught.value.reason, caught.value.detail) == (
         "above_maximum", "hull_vertices must have at most 32 vertices")
+
+
+@pytest.mark.parametrize("name", ["items", "containers"])
+@pytest.mark.parametrize("value", [True, 5])
+def test_a_collection_that_is_no_list_is_refused_by_name(name, value):
+    request = {"items": [], "containers": [], name: value}
+    with pytest.raises(InvalidRequestError) as raised:
+        pack_from_dict(request)
+    if name == "items":
+        assert (raised.value.reason, raised.value.field) == ("wrong_type", "/items")
+
+
+def _with_catalog(version):
+    size = {"length": 10, "width": 10, "height": 10}
+    return {"items": [{"id": "a", "dimensions": size}], "containers": [{"id": "b", "inner_dimensions": size}],
+            "catalog_versions_used": [{"catalog_id": "c", "version": version, "effective_at": 0, "resolved_at": 0}]}
+
+
+def test_a_catalog_version_is_an_integer_by_value_and_one_every_engine_holds():
+    assert pack_from_dict(_with_catalog(2.0))["catalog_versions_used"][0]["version"] == 2
+    assert pack_from_dict(_with_catalog(2**63 - 1))["catalog_versions_used"][0]["version"] == 2**63 - 1
+    with pytest.raises(InvalidRequestError, match=r"catalog_versions_used\[0\].version must be <= 9223372036854775807"):
+        pack_from_dict(_with_catalog(2**63))

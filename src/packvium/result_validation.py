@@ -297,6 +297,19 @@ def _field(raw: dict, key: str, default: Any) -> Any:
     return default if value is None else value
 
 
+def _integer(raw: dict, key: str, default: Any, where: str) -> Any:
+    """An integer request field judged by value, as every engine admits it: `2.0` is `2`, and a
+    fraction or text is refused rather than counted with."""
+    value = raw.get(key)
+    if value is None:
+        return default
+    whole = not isinstance(value, bool) and (
+        isinstance(value, int) or isinstance(value, float) and value.is_integer())
+    if not whole:
+        raise TypeError(f"{where}.{key} must be an integer")
+    return int(value)
+
+
 def _configuration(request: dict) -> dict:
     return _field(request, "configuration", {})
 
@@ -390,7 +403,7 @@ def _parse_items(request: dict, unit: str) -> dict[str, ItemSpec]:
             id=_text(raw["id"], "an item id"),
             dimensions=dimensions_to_ticks(raw["dimensions"], unit),
             weight=to_ticks(_field(raw, "weight", 0), "g", WEIGHT_TICKS),
-            quantity=_field(raw, "quantity", 1),
+            quantity=_integer(raw, "quantity", 1, where),
             allowed_rotations=rotations,
             stackable=stackable,
             must_be_on_floor=must_be_on_floor,
@@ -401,15 +414,15 @@ def _parse_items(request: dict, unit: str) -> dict[str, ItemSpec]:
             minimum_support_ratio=Fraction(str(_field(raw, "minimum_support_ratio", 0))),
             tags=_tag_set(_field(raw, "tags", []), "tags"),
             eligible_container_tags=_tag_set(_field(raw, "eligible_container_tags", []), "eligible_container_tags"),
-            max_stacked_items=raw.get("max_stacked_items"),
+            max_stacked_items=_integer(raw, "max_stacked_items", None, where),
             ground_contact_rule=raw.get("ground_contact_rule"),
             nesting_height=(
                 None if raw.get("nesting_height") is None
                 else to_ticks(raw["nesting_height"], unit, LENGTH_TICKS)
             ),
             incompatible_tags=_tag_set(_field(raw, "incompatible_tags", []), "incompatible_tags"),
-            stop_index=raw.get("stop_index"),
-            value=raw.get("value"),
+            stop_index=_integer(raw, "stop_index", None, where),
+            value=_integer(raw, "value", None, where),
             shape_type=raw.get("shape_type", "rigid_cuboid"),
             hull_vertices=(
                 None if raw.get("hull_vertices") is None
@@ -474,13 +487,13 @@ def _parse_containers(request: dict, unit: str) -> dict[str, ContainerSpec]:
                 None if raw.get("outer_dimensions") is None
                 else dimensions_to_ticks(raw["outer_dimensions"], unit)
             ),
-            cost_minor=_field(raw, "cost_minor", 0),
+            cost_minor=_integer(raw, "cost_minor", 0, "container"),
             max_payload=(
                 None if raw.get("max_payload") is None
                 else to_ticks(raw["max_payload"], "g", WEIGHT_TICKS)
             ),
-            max_items=raw.get("max_items"),
-            quantity=raw.get("quantity"),
+            max_items=_integer(raw, "max_items", None, "container"),
+            quantity=_integer(raw, "quantity", None, "container"),
             obstacles=tuple(obstacles),
             tags=_tag_set(_field(raw, "tags", []), "tags"),
             tag_limits={str(tag): int(limit) for tag, limit in _field(raw, "tag_limits", {}).items()},
@@ -1103,6 +1116,42 @@ def _check_made_to_measure(packed: dict, compact: bool, spec: ContainerSpec,
     return replace(spec, inner=fabricated, outer=outer, cost_minor=cost, tare_weight=tare)
 
 
+def _cites(detail: str, rule: dict) -> bool:
+    """Whether a `policy_rule` detail names this rule. The engines write `<id>@<version>: <why>`,
+    and only the whole citation counts: `not-cold@1` and `cold@12` do not name `cold@1`."""
+    citation = f"{rule['id']}@{rule['version']}"
+    return detail == citation or detail.startswith(f"{citation}:")
+
+
+def _check_gross_weight(packed: dict, spec: ContainerSpec, items: dict[str, ItemSpec],
+                        issues: list[Issue]) -> None:
+    """A reported `gross_weight` is the container's tare plus what it holds. The billed weight
+    of the shipping objectives is read from it, so a wrong one would carry a wrong score."""
+    reported = packed.get("gross_weight")
+    if reported is None:
+        return
+    computed = spec.tare_weight + sum(
+        items[placement["item_type"]].weight
+        for placement in packed["placements"] if placement["item_type"] in items
+    )
+    if reported.get("ticks") != computed:
+        issues.append(Issue("gross_weight_mismatch",
+                            f"{packed['id']}: reported {reported.get('ticks')}, computed {computed}"))
+
+
+def _check_container_ids(result: dict, issues: list[Issue]) -> None:
+    """No two containers carry one id: a group split over two of them would read as together.
+    A container that states none is judged as before, by the ids of its placements."""
+    seen: set[str] = set()
+    for container in result["containers"]:
+        container_id = container["id"] if "id" in container else None
+        if not isinstance(container_id, str):
+            continue
+        if container_id in seen:
+            issues.append(Issue("duplicate_container_id", container_id))
+        seen.add(container_id)
+
+
 def _check_reason_proof(
     unpacked: dict,
     spec: ItemSpec | None,
@@ -1238,11 +1287,11 @@ def _check_reason_proof(
                 f"{item_id}: no participating policy rule rules it out of every container",
             ))
         else:
-            cited = " ".join(unpacked.get("details") or ())
-            if not any(f"{rule['id']}@{rule['version']}" in cited for rule in blocking):
+            details = tuple(unpacked.get("details") or ())
+            if not any(_cites(detail, rule) for detail in details for rule in blocking):
                 issues.append(Issue(
                     "invalid_proven_reason",
-                    f"{item_id}: cites {cited!r}, which names no rule that actually blocks it",
+                    f"{item_id}: cites {' '.join(details)!r}, which names no rule that actually blocks it",
                 ))
     observations = proof.get("observations")
     if not isinstance(observations, list) or not observations:
@@ -2290,6 +2339,8 @@ def validate(request: dict, result: dict) -> list[Issue]:
                                       clearance, issues)
         if spec.made_to_measure is not None:
             fabricated[packed["id"]] = spec
+        else:
+            _check_gross_weight(packed, spec, items, issues)
         _check_container(packed, spec, items, clearance, global_support, issues)
         _check_policy_rules(packed, spec, items, policy_rules, issues)
         _check_achieved_extent(packed, spec, clearance, issues)
@@ -2300,13 +2351,14 @@ def validate(request: dict, result: dict) -> list[Issue]:
             issues.append(Issue("container_inventory_exceeded",
                                 f"{container_type}: used {count}, available {quantity}"))
 
-    max_containers = configuration.get("max_containers")
+    max_containers = _integer(configuration, "max_containers", None, "configuration")
     opened = len(validated_result["containers"])
     if max_containers is not None and opened > max_containers:
         issues.append(Issue("max_containers_exceeded",
                             f"{opened} containers opened, limit {max_containers}"))
 
     _check_fixed_placements(request, validated_result, unit, issues)
+    _check_container_ids(validated_result, issues)
     _check_placement_ids(result, issues)
     _check_groups(request, validated_result, issues)
     _check_solver_selection(request, validated_result, issues)
@@ -2874,7 +2926,7 @@ def _check_groups(request: dict, result: dict, issues: list[Issue]) -> None:
     for raw in request["items"]:
         group = raw.get("group")
         if group is not None:
-            expected[group] = expected.get(group, 0) + _field(raw, "quantity", 1)
+            expected[group] = expected.get(group, 0) + _integer(raw, "quantity", 1, "item")
     for group in sorted(located):
         where = located[group]
         if len(where) > 1:

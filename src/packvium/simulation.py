@@ -20,8 +20,8 @@ and `order_ids` -- proven directly by re-running the same evaluator twice, not a
 from __future__ import annotations
 
 from ._compat import dataclass
+from ._read_only import ReadOnlyDict
 from math import isfinite
-from types import MappingProxyType
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .pareto import CandidateResult, ProfileReport, generate_report
@@ -107,7 +107,7 @@ class OrderRunResult:
             for value in metrics.values()
         ):
             raise ValueError("metric values must be finite")
-        object.__setattr__(self, "metrics", MappingProxyType(metrics))
+        object.__setattr__(self, "metrics", ReadOnlyDict(metrics))
 
 
 #: `(order_id, version_pin) -> OrderRunResult`. Supplied by the caller -- keeps pricing,

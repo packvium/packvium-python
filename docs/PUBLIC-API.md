@@ -291,8 +291,8 @@
   `RateTable` gains a trailing `currency=None`. The object path refuses it with the JSON
   path's reason and field.
 - `catalog_versions_used`: optional immutable catalog references resolved before packing.
-  Each reference has exactly `catalog_id`, positive `version`, non-negative
-  `published_at_epoch_ms`, and `content_digest`. Catalog IDs are unique.
+  Each reference has exactly `catalog_id` (a non-empty string), `version` (an integer of at
+  least 1), `effective_at` and `resolved_at` (integers of at least 0). Catalog IDs are unique.
 
 ### Injected clock
 
@@ -392,7 +392,7 @@ Three properties *are* required of every implementation:
 
 **An empty list is normal, and it does not mean "nothing else was possible".** Read
 `termination.starts`, which names every portfolio start, whether it completed, and which was
-selected. Four situations produce an empty list, and only the last is about the difficulty of
+selected. Five situations produce an empty list, and only the last two are about the difficulty of
 the request:
 
 | Situation | What `termination.starts` shows |
@@ -400,7 +400,8 @@ the request:
 | `solver_profile: fast` runs a single solver | one start: this profile can never rank a runner-up |
 | `alternatives: 1` | any number of starts, and a cap of zero runners-up |
 | only one start finished within the budget | several starts, `completed: true` on one |
-| the grid lattice packed everything, so the portfolio stopped | one start, `grid:volume`, selected |
+| the grid lattice packed everything and attains the bound, so the portfolio stopped | one start, `grid:volume`, selected |
+| the lattice packed everything above the bound, and the block start tied or lost | `grid:volume` selected, and `homogeneous_blocks:volume` |
 
 If you want alternatives, ask for a profile that explores (`balanced` or `quality`) and a
 count of at least `2`.

@@ -10,6 +10,9 @@ is exactly the information a caller needs before publishing a catalog change.
 
 from __future__ import annotations
 
+import copy
+import pickle
+
 import pytest
 
 from packvium.simulation import (
@@ -206,3 +209,10 @@ class TestReachingOneOrdersRawRun:
         result = run_scenario("s", PIN, ("a",), arm(a=(10.0, 0.7)))
         with pytest.raises(ScenarioError, match="no run recorded for order 'zzz'"):
             result.raw_artifact("zzz")
+
+
+def test_a_run_result_can_be_copied_and_pickled_and_its_metrics_stay_read_only():
+    run = OrderRunResult("o1", True, {"cost": 5})
+    assert pickle.loads(pickle.dumps(run)) == copy.deepcopy(run) == run
+    with pytest.raises(TypeError):
+        run.metrics["cost"] = 6

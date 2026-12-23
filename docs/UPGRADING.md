@@ -31,6 +31,50 @@ Pure additions, such as a new optional field or a new example, are left out. Eac
 3. If you store results, keep the version that produced them: some validator checks were
    added in later releases (see 1.10.0 and 1.14.0).
 
+## 1.14.1
+
+A patch: no request or result field and no call is added or taken away. `validate` reports one new
+issue code, `duplicate_container_id`.
+
+### Refused now, never supported
+
+Outside the schema or the documented type before, and already refused by most engines.
+
+| What 1.14.0 did, and what 1.14.1 does | Affects | What to do |
+| --- | --- | --- |
+| **`containers[].axles` other than one front and one rear axle, in that order, inside the container.** PHP ignored a third axle; other engines failed without naming the field. 1.14.1 refuses it at the field. | All engines | Send exactly two axles, front first. |
+| **`outer_dimensions` smaller than the inner ones.** | JavaScript, Rust | Correct the outer size, or leave it out. |
+| **An empty `items`, `containers` or `id`.** | JavaScript | Send at least one of each, with an id. |
+| **A fraction written as a JSON number inside a measure,** `{"value": 1.5}`. A bare `1.5` was already refused. | PHP, Rust | Write it as text: `{"value": "1.5"}`. |
+| **A measure whose `value` is a boolean or a list.** | PHP, JavaScript | Send an integer or text. |
+| **A commerce `in` or `not_in` whose value is not a list or text,** once the rule is reached. `not_in 5` allowed the request in some engines. | Commerce, all engines | Send a list. |
+| **`NaN` or an infinity at any depth of an outcome payload,** and a catalog version past `2^63 - 1` (JavaScript: past `2^53 - 1`). | All engines | Send a finite number. |
+
+### Answered differently
+
+- A load of one item type can use fewer or cheaper boxes, and `termination.starts` can list a
+  second start, `homogeneous_blocks`. Under `fast`, `all_required_starts_completed` is false where
+  the first start already settled the answer and the second did not run, as under `balanced`.
+- An item too large only with its clearance is `no_compatible_container_dimensions`, not
+  `no_feasible_placement`.
+- A `lowest_cost` answer whose second plan was cut by a limit now says so in `termination`.
+- `validate` can report `gross_weight_mismatch` and `duplicate_container_id`, and refuses a policy
+  citation that does not name the whole `id@version`. It judges a stored result, so a result
+  edited by hand can fail where it passed.
+
+- A `max_restarts` budget of two or more pays for that second start, and
+  `termination.any_start_truncated` is true where the budget cut it. The JavaScript fallback runs
+  its own orderings first, so it needs a budget past `multi_start_orders`.
+- JavaScript without WebAssembly throws `InvalidRequestError` (`invalid_request`) for a malformed
+  request `policy`, as with it. It threw `PolicyError` (`policy_error`); a caller that catches only
+  that one has to catch the other too.
+
+### Accepted now
+
+- `2.0` where an integer request field or a catalog version allows 2.
+- `null` for `policy`, `applies_to`, `axles[].max_load`, `tare_per_square_metre` (Rust) and
+  `catalog_versions_used` (JavaScript), which reads as absent.
+
 ## 1.14.0
 
 ### Supported input that 1.14.0 narrows
@@ -217,8 +261,8 @@ show("item id 5:", lambda: validate(bad, result))
 
 **Replay 5: the intelligence layer.** In Python, `CandidateResult("p", "e", {"cost": 3628738960000000000})`
 builds in 1.13 and 1.14; `CandidateResult("p", "e", {"cost": "bad"})` builds in 1.13 and raises
-`NonFiniteMetricError` in 1.14; `json.dumps(CandidateResult("p", "e", {"cost": 1.0}).metrics)` works in 1.13 and raises
-`TypeError` in 1.14, and `json.dumps(dict(...))` works in both. In PHP,
+`NonFiniteMetricError` in 1.14; `json.dumps(CandidateResult("p", "e", {"cost": 1.0}).metrics)` works in both, as does
+`json.dumps(dict(...))`. In PHP,
 `try { new \Packvium\Pareto\CandidateResult('fast', 'test', ['cost' => 'bad']); } catch (\InvalidArgumentException $e) {}`
 catches in 1.13 and in 1.14. Each of these was run on both versions in Python and PHP, and the
 JavaScript counterparts (`new CandidateResult({profile, engine, metrics})`) in JavaScript.

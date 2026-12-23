@@ -8,7 +8,9 @@ the code under test.
 
 from __future__ import annotations
 
-from packvium import Dimensions, Item, Length, Placement, Point, Rotation, Weight
+import pytest
+
+from packvium import Dimensions, Item, Length, Placement, Point, Rotation, Weight, pack_from_dict, validate
 from packvium.nesting import column_layer_z, column_layers, is_valid_nesting, used_volume, used_volume_delta
 
 
@@ -124,3 +126,21 @@ def test_a_nest_deeper_than_half_the_height_goes_in_pairs():
 def test_a_nest_of_exactly_half_the_height_still_chains():
     assert [column_layer_z(layer, 100, 50) for layer in range(3)] == [0, 50, 100]
     assert column_layers(200, 100, 50) == 3
+
+
+@pytest.mark.parametrize("dimensions, nesting, container", [
+    (("30", "10", "20"), "15", ("40", "30", "40")),
+    (("279.4", "76.2", "228.6"), "152.4", ("508", "558.8", "381")),
+])
+def test_an_item_turned_no_taller_than_its_nesting_height_stacks_as_a_plain_column(
+        dimensions, nesting, container):
+    """The lattice divided by a layer step of zero, or put a layer below the floor."""
+    names = ("length", "width", "height")
+    request = {
+        "items": [{"id": "a", "quantity": 2, "dimensions": dict(zip(names, dimensions)),
+                   "nesting_height": nesting}],
+        "containers": [{"id": "box", "inner_dimensions": dict(zip(names, container))}],
+    }
+    result = pack_from_dict(request)
+    assert result["unpacked_items"] == []
+    assert validate(request, result) == []

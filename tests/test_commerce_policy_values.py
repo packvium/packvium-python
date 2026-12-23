@@ -85,3 +85,14 @@ def test_a_context_value_json_cannot_hold_is_passed_through_unchecked():
 ])
 def test_a_whole_float_is_the_integer_it_spells(operator, value, actual):
     assert decision(operator, value, {"x": actual})["allowed"] is False
+
+
+@pytest.mark.parametrize("operator", ["in", "not_in"])
+@pytest.mark.parametrize("value", [5, True])
+def test_membership_in_a_value_that_holds_nothing_is_refused_once_reached(operator, value):
+    # An answer would let `not_in 5` allow everything. A rule nobody reaches still changes nothing.
+    with pytest.raises(CommerceInputError) as raised:
+        decision(operator, value, {"x": 1})
+    assert str(raised.value) == (
+        "document.policy_rules: an in/not_in predicate needs a list, object or string value")
+    assert decision(operator, value, {})["allowed"] is True

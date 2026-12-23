@@ -15,6 +15,7 @@ import pytest
 
 from packvium import (AxisAlignedBox, Container, Dimensions, EffortBudget, Item, Length,
                          Obstacle, PackedContainer, PackingConfig, Placement, Point, Rotation)
+from packvium.bounds import for_request
 from packvium.extensions import DefaultSolutionScorer
 from packvium.geometry import ShapeType
 from packvium.nesting import used_volume as nesting_used_volume
@@ -408,24 +409,89 @@ def test_max_restarts_bounds_the_portfolio_start_count():
     assert len(run.starts) == 2
 
 
-def test_a_complete_grid_start_stops_the_portfolio_before_a_slower_one_wastes_the_deadline():
-    """A single item type's regular lattice is always at least as good as any other
-    in-portfolio solver on every objective key once it has placed everything, so a
-    slower start after it can only spend what remains of the deadline on an answer that
-    is provably no better. 2,000 identical cubes used to take the full 60s
-    limit under the default balanced portfolio, with extreme_points alone reaching only
-    297/2000 -- grid's already-complete answer sat unused the whole time."""
+def _bounded_run(items, containers, config, deadline=None):
+    """The orchestrator's run given the request's own bound, as `Packer` calls it."""
+    bound = for_request(items, containers, config.objective, config)
+    return SolverOrchestrator().solve(
+        items, containers, config, deadline or generous(), objective_bound=bound)
+
+
+def _started(run):
+    return [start.id for start in run.starts if start.started]
+
+
+def test_a_complete_lattice_that_attains_the_bound_ends_the_search():
+    """2,000 identical cubes used to take the full 60s limit under the default balanced
+    portfolio, with extreme_points alone reaching only 297/2000 -- grid's already-complete
+    answer sat unused the whole time."""
     items = instances("cube", 20, 20, 20, quantity=2_000)
     box = Container.create("box", Dimensions.mm(400, 400, 400), quantity=20)
     config = PackingConfig.balanced(time_limit_ms=60_000)
 
-    run = SolverOrchestrator().solve(items, (box,), config, Deadline(60_000))
+    run = _bounded_run(items, (box,), config, Deadline(60_000))
 
     solution, = run
     assert solution.solver_name == "grid:volume"
     assert not solution.unpacked
-    started = [start.id for start in run.starts if start.started]
-    assert started == ["grid:volume"]
+    assert _started(run) == ["grid:volume"]
+
+
+#: Six lie flat in this box as one lattice, and seven with two turned into the strip it leaves.
+_STRIP_BOX = Dimensions.mm(500, 300, 200)
+
+
+@pytest.mark.parametrize("profile", ["fast", "balanced", "quality"])
+@pytest.mark.parametrize("coordinates", [True, False])
+def test_a_lattice_above_the_bound_leaves_only_the_block_start_to_run(profile, coordinates):
+    items = instances("carton", 100, 200, 200, quantity=14)
+    config = getattr(PackingConfig, profile)(require_placement_coordinates=coordinates)
+
+    run = _bounded_run(items, (Container.create("box", _STRIP_BOX),), config)
+
+    assert [start.split(":")[0] for start in _started(run)] == ["grid", "homogeneous_blocks"]
+    assert {s.solver_name.split(":")[0]: len(s.containers) for s in run} == {
+        "grid": 3, "homogeneous_blocks": 2}
+
+
+@pytest.mark.parametrize("max_restarts, starts, boxes", [
+    (1, ["grid"], 3), (2, ["grid", "homogeneous_blocks"], 2), (8, ["grid", "homogeneous_blocks"], 2)])
+@pytest.mark.parametrize("parallel_starts", [1, 2])
+def test_a_restart_budget_of_two_still_buys_the_block_start_after_a_lattice(
+        max_restarts, starts, boxes, parallel_starts):
+    config = PackingConfig.balanced(
+        effort_budget=EffortBudget(max_restarts=max_restarts), parallel_starts=parallel_starts)
+    run = SolverOrchestrator().solve(
+        instances("carton", 100, 200, 200, quantity=14), (Container.create("box", _STRIP_BOX),), config,
+        Deadline(60_000))
+    assert [start.split(":")[0] for start in _started(run)] == starts
+    assert len(run.starts) == max_restarts
+    assert min(len(solution.containers) for solution in run) == boxes
+
+
+def test_quality_plans_the_added_block_start_last_and_with_one_container_plan():
+    from packvium.solvers import _is_added_block_start, _start_config
+    config = PackingConfig.quality()
+    starts = SolverOrchestrator()._starts(
+        instances("carton", 100, 200, 200, quantity=14), config, (Container.create("box", _STRIP_BOX),))
+    assert [_is_added_block_start(start[0]) for start in starts] == [False] * (len(starts) - 1) + [True]
+    assert starts[-2][1] == "best:beam"
+    solver, order_name, _ = starts[-1]
+    assert _start_config(order_name, config, solver).container_plan_beam_width == 1
+
+
+def test_an_incomplete_lattice_is_completed_by_the_block_start_under_fast():
+    box = Container.create("box", _STRIP_BOX, quantity=1)
+    run = _bounded_run(instances("carton", 100, 200, 200, quantity=7), (box,), PackingConfig.fast())
+    assert [len(s.unpacked) for s in run] == [1, 0]
+
+
+@pytest.mark.parametrize("coordinates", [True, False])
+def test_a_lattice_answer_stands_where_a_block_start_would_scan_too_much(monkeypatch, coordinates):
+    monkeypatch.setattr("packvium.solvers.BLOCK_START_SCAN_LIMIT", 14 * 3 - 1)
+    run = _bounded_run(instances("carton", 100, 200, 200, quantity=14),
+                       (Container.create("box", _STRIP_BOX),),
+                       PackingConfig.balanced(require_placement_coordinates=coordinates))
+    assert _started(run) == ["grid:volume"]
 
 
 # --------------------------------------------------------------- solver metrics
@@ -1629,13 +1695,11 @@ def test_the_block_start_wins_only_by_a_strictly_better_score():
 def test_the_block_start_stays_out_where_the_lattice_cannot_honour_the_request():
     box = (Container.create("box", Dimensions.mm(600, 400, 250)),)
     cartons = _four_similar_cartons()
-    one_type = instances("only", 100, 100, 100, quantity=4)
     prioritised = (*instances("first", 350, 250, 140, priority=5), *instances("rest", 350, 230, 130, quantity=3))
     floor_only = (*instances("floor", 350, 250, 140, must_be_on_floor=True), *instances("free", 350, 230, 130))
     for items, config in (
         (cartons, PackingConfig.quality()),
         (cartons, PackingConfig.balanced(solvers=("extreme_points",))),
-        (one_type, PackingConfig.balanced()),
         (prioritised, PackingConfig.balanced()),
         (floor_only, PackingConfig.balanced()),
     ):
@@ -1830,7 +1894,8 @@ def test_subtract_all_pinhole_corner_swallow_and_swiss_cheese_cap():
 
 def test_a_projected_cost_plan_cut_short_by_a_limit_is_never_kept(monkeypatch):
     # The second greedy plan is kept only when it ran to the end; one a limit stopped
-    # could look cheaper for having packed less, so the first plan stands.
+    # could look cheaper for having packed less, so the first plan stands -- and says it was cut,
+    # because a larger budget could have found the cheaper one.
     from packvium import Packer
     from packvium.solvers import SolverOrchestrator as owner
     original = owner._greedy_plan
@@ -1847,3 +1912,22 @@ def test_a_projected_cost_plan_cut_short_by_a_limit_is_never_kept(monkeypatch):
         [Container.create("dear", Dimensions.mm(200, 200, 200), cost_minor=1000),
          Container.create("cheap", Dimensions.mm(200, 200, 100), cost_minor=100)])
     assert [packed.container.id for packed in result.containers] == ["dear"]
+    assert result.to_dict()["termination"]["any_start_truncated"]
+    assert result.to_dict()["termination"]["winning_start_truncated"]
+
+
+def test_a_cheaper_plan_a_budget_leaves_unfinished_is_never_dropped_in_silence():
+    # Every budget either finds the cheaper plan or says a larger one could change the answer.
+    from packvium import Packer
+    items = [Item.create("cube", Dimensions.mm(100, 100, 100), quantity=8)]
+    containers = [Container.create("dear", Dimensions.mm(200, 200, 200), cost_minor=1000),
+                  Container.create("cheap", Dimensions.mm(200, 200, 100), cost_minor=100)]
+    seen = set()
+    for budget in range(8, 200):
+        config = PackingConfig.fast(objective="lowest_cost", time_limit_ms=60_000, solvers=("extreme_points",),
+                                    effort_budget=EffortBudget(max_candidates_evaluated=budget))
+        result = Packer(config).pack(items, containers)
+        best = [packed.container.id for packed in result.containers] == ["cheap", "cheap"]
+        assert best or result.to_dict()["termination"]["any_start_truncated"], budget
+        seen.add(best)
+    assert seen == {True, False}

@@ -256,6 +256,13 @@ UNSUPPORTED_FIELDS: dict[str, tuple[str, ...]] = {
 UNSUPPORTED_SHAPE_TYPES: tuple[str, ...] = ()
 
 
+def _listed(data: Mapping[str, Any], name: str) -> Any:
+    """The entries the unsupported-feature scan reads. It runs before the request rules, so a
+    field that is not a list has none here and is refused by them, with its name."""
+    entries = data.get(name)
+    return entries if isinstance(entries, (list, tuple)) else ()
+
+
 def reject_unsupported(
     data: dict,
     unsupported: dict[str, tuple[str, ...]] | None = None,
@@ -279,11 +286,11 @@ def reject_unsupported(
     configuration = data.get("configuration") or {}
     found.update(f"configuration.{key}" for key in unsupported.get("configuration", ()) if key in configuration)
     for scope, collection in (("item", "items"), ("container", "containers")):
-        for entry in data.get(collection) or ():
+        for entry in _listed(data, collection):
             if not isinstance(entry, dict):
                 continue
             found.update(f"{scope}.{key}" for key in unsupported.get(scope, ()) if key in entry)
-    for entry in data.get("items") or ():
+    for entry in _listed(data, "items"):
         if isinstance(entry, dict) and entry.get("shape_type") in shape_types:
             found.add(f"item.shape_type={entry['shape_type']}")
     found.update(made_to_measure_combinations(data))
@@ -307,7 +314,7 @@ def made_to_measure_combinations(data: Mapping[str, Any]) -> set[str]:
     """
     found: set[str] = set()
     measured: set[str] = set()
-    for entry in data.get("containers") or ():
+    for entry in _listed(data, "containers"):
         if not isinstance(entry, Mapping) or entry.get("made_to_measure") is None:
             continue
         if isinstance(entry.get("id"), str):
@@ -337,7 +344,7 @@ def pallet_overhang_combinations(data: Mapping[str, Any]) -> set[str]:
     """
     found: set[str] = set()
     pallets = False
-    for entry in data.get("containers") or ():
+    for entry in _listed(data, "containers"):
         if not isinstance(entry, Mapping) or entry.get("pallet_overhang_limit") is None:
             continue
         pallets = True
@@ -354,7 +361,7 @@ def pallet_overhang_combinations(data: Mapping[str, Any]) -> set[str]:
             if present:
                 found.add(f"container.pallet_overhang_limit+{name}")
     if pallets and any(isinstance(item, Mapping) and item.get("stop_index") is not None
-                       for item in data.get("items") or ()):
+                       for item in _listed(data, "items")):
         found.add("container.pallet_overhang_limit+item.stop_index")
     return found
 
@@ -476,6 +483,10 @@ def _extensions(data: dict, supplied: ExtensionRegistry | None) -> ExtensionRegi
     )
 
 
+#: A catalog reference is echoed in the result, so it has to be a number every engine holds.
+_MAX_CATALOG_INTEGER = 2**63 - 1
+
+
 def _catalog_versions_used(raw: object) -> tuple[dict, ...]:
     if not isinstance(raw, list):
         raise ValueError("catalog_versions_used must be an array")
@@ -491,9 +502,13 @@ def _catalog_versions_used(raw: object) -> tuple[dict, ...]:
         if catalog_id in seen:
             raise ValueError(f"catalog_versions_used contains ambiguous duplicate {catalog_id!r}")
         seen.add(catalog_id)
+        admitted = dict(reference)
         for field, minimum in (("version", 1), ("effective_at", 0), ("resolved_at", 0)):
-            value = reference[field]
+            value = _admitted_integer(reference[field])
             if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
                 raise ValueError(f"catalog_versions_used[{index}].{field} must be >= {minimum}")
-        references.append(dict(reference))
+            if value > _MAX_CATALOG_INTEGER:
+                raise ValueError(f"catalog_versions_used[{index}].{field} must be <= {_MAX_CATALOG_INTEGER}")
+            admitted[field] = value
+        references.append(admitted)
     return tuple(references)

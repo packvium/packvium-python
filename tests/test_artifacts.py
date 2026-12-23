@@ -291,6 +291,36 @@ def test_every_export_refuses_a_document_it_cannot_read(export):
     assert _code(export, ["not", "an", "artifact"]) == "unknown_format"
 
 
+def _without(document: dict, *path) -> dict:
+    changed = json.loads(json.dumps(document))
+    parent = changed
+    for step in path[:-1]:
+        parent = parent[step]
+    del parent[path[-1]]
+    return changed
+
+
+@pytest.mark.parametrize("export, path", [
+    (export_csv, ("work_order",)),
+    (export_csv, ("work_order", "containers", 0, "lines", 0, "placement")),
+    (export_csv, ("plan", "unplaced")),
+    (export_work_order_html, ("plan", "facts", "status")),
+    (export_work_order_html, ("provenance",)),
+])
+def test_a_document_missing_a_member_its_format_requires_is_refused_by_name(export, path):
+    with pytest.raises(OperationalArtifactError) as raised:
+        export(_without(_artifact(), *path))
+    assert raised.value.code == "unknown_format"
+    assert f"the document has no {path[-1]} where the format requires one" in str(raised.value)
+
+
+@pytest.mark.parametrize("export", [export_csv, export_work_order_html])
+def test_an_object_where_the_format_requires_a_list_is_refused(export):
+    artifact = json.loads(json.dumps(_artifact()))
+    artifact["work_order"]["containers"] = {"0": artifact["work_order"]["containers"][0]}
+    assert _code(export, artifact) == "unknown_format"
+
+
 @pytest.mark.parametrize("export", [export_csv, export_work_order_html])
 def test_a_value_with_no_single_rendering_is_refused_rather_than_printed_four_ways(export):
     """Python would print `True`, PHP `1`, JavaScript `true`: none of them is the answer."""

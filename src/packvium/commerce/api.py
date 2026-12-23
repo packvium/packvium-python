@@ -33,6 +33,7 @@ from .policy import (
     PolicyRuleNotFoundError,
     PolicyScope,
     PolicyVersionNotFoundError,
+    UnsupportedPredicateError,
     decide,
 )
 from .rating import RateBreakdown, RatingRequest, TariffNotFoundError, UnavailableServiceError, rate_tariff
@@ -253,9 +254,12 @@ def _policy_scope(value: Any) -> PolicyScope:
 
 def _decide(policies: PolicyRegistry, scope: PolicyScope, context: Mapping[str, Any],
             fields: Mapping[str, Any], pin: str) -> PolicyDecision:
-    if pin == "as_of":
-        return policies.evaluate(scope, context, as_of=exact_integer(fields["as_of"], "request.as_of"))
-    return decide(_pinned_rules(policies, fields["rule_versions"]), scope, context)
+    try:
+        if pin == "as_of":
+            return policies.evaluate(scope, context, as_of=exact_integer(fields["as_of"], "request.as_of"))
+        return decide(_pinned_rules(policies, fields["rule_versions"]), scope, context)
+    except UnsupportedPredicateError as error:
+        raise CommerceInputError("document.policy_rules: {0}".format(error)) from error
 
 
 def _pinned_rules(policies: PolicyRegistry, value: Any) -> Sequence[PolicyRule]:

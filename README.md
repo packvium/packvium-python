@@ -7,7 +7,7 @@ Use it to pick the smallest carton for an order, build a pallet, load a shipping
 or load a truck within its axle ratings and delivery-stop order. Every answer comes back as
 coordinates and rotations for each item, with a reason for anything that did not fit.
 
-> **Version 1.14.0: the public API is frozen.** Field names, status codes and the
+> **Version 1.14.1: the public API is frozen.** Field names, status codes and the
 > objective vector do not change without a major version. A minor release can still refuse a
 > request an earlier one accepted, or return a different valid answer, so read
 > [docs/UPGRADING.md](https://github.com/packvium/packvium-python/blob/main/docs/UPGRADING.md) before you upgrade.
@@ -472,7 +472,7 @@ CodeMeta form.
 @software{packvium_python,
   author  = {{Packvium contributors}},
   title   = {Packvium for Python},
-  version = {1.14.0},
+  version = {1.14.1},
   license = {MIT},
   url     = {https://packvium.com}
 }

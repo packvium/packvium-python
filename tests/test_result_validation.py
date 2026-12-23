@@ -650,3 +650,17 @@ def test_a_one_tick_change_past_two_to_the_fifty_third_is_an_issue():
         mutated = copy.deepcopy(result)
         mutated["score"][1] += tick
         assert validate_result(request, mutated), tick
+
+
+def test_a_request_quantity_is_judged_by_value():
+    size = {"length": 10, "width": 10, "height": 10}
+    request = {"items": [{"id": "a", "quantity": 2, "dimensions": size}],
+               "containers": [{"id": "b", "inner_dimensions": size, "quantity": 5}]}
+    result = pack_from_dict(copy.deepcopy(request))
+    request["items"][0]["quantity"] = 2.0
+    request["containers"][0]["quantity"] = 5.0
+    assert validate(request, result) == []
+    for fraction in (2.5, "2", True):
+        request["items"][0]["quantity"] = fraction
+        with pytest.raises(TypeError, match=r"items\[0\].quantity must be an integer"):
+            validate(request, result)

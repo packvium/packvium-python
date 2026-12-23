@@ -10,6 +10,7 @@ from time import monotonic_ns
 from typing import Callable, Iterable, Protocol, Sequence, cast
 
 from .axle_load import axle_admits_alone, axle_balanced_origins
+from .bounds import GEOMETRIC_TIE_BREAKS, OBJECTIVE_ORDERS
 from .config import PackingConfig
 from .effort import EffortBudget
 # `_grams` rather than a local ceil-div: the round-up from ticks to whole grams is the
@@ -1483,8 +1484,11 @@ class GridSolver:
             envelope = physical.expand(config.clearance) if config.clearance.ticks else physical
             nx = container.inner_dimensions.length.ticks // envelope.length.ticks
             ny = container.inner_dimensions.width.ticks // envelope.width.ticks
-            layer_step = envelope.height.ticks - nesting_ticks
-            nz = column_layers(container.inner_dimensions.height.ticks, envelope.height.ticks, nesting_ticks)
+            # Turned on its side an item can be no taller than its nesting height, and then nothing
+            # can sink into it: that orientation stacks as a plain column.
+            sink = nesting_ticks if nesting_ticks < envelope.height.ticks else 0
+            layer_step = envelope.height.ticks - sink
+            nz = column_layers(container.inner_dimensions.height.ticks, envelope.height.ticks, sink)
             if single_layer: nz = min(nz, 1)
             if prototype.max_top_load is not None and prototype.weight.ticks > 0:
                 # In a uniform column the bottom item bears every item above it, so
@@ -1504,8 +1508,8 @@ class GridSolver:
             for tag in prototype.tags & container.tag_limits.keys():
                 capacity = min(capacity, container.tag_limits[tag])
             score = (-capacity, envelope.volume, rotation.value)
-            if best is None or score < best[0]: best = (score, rotation, physical, envelope, nx, ny, layer_step, capacity)
-        _, rotation, physical, envelope, nx, ny, layer_step, capacity = best
+            if best is None or score < best[0]: best = (score, rotation, physical, envelope, nx, ny, layer_step, capacity, sink)
+        _, rotation, physical, envelope, nx, ny, layer_step, capacity, sink = best
         total = min(capacity, len(items))
         # A group is all-or-nothing: a lattice that cannot hold every member holds none.
         if prototype.group is not None and total < len(items):
@@ -1535,7 +1539,7 @@ class GridSolver:
             stats.candidate_points_considered += total
             stats.candidates_evaluated += total
             stats.placements_attempted += total
-            return SingleContainerSolution(state, tuple(items[total:]))
+            return SingleContainerSolution(state, tuple(items[total:]), dominant_lattice=True)
         target_footprint = (physical.length.ticks, physical.width.ticks, physical.height.ticks)
         placed = 0
         for index in range(total):
@@ -1544,7 +1548,7 @@ class GridSolver:
             stats.candidate_points_considered += 1
             x, y, z = index % nx, (index // nx) % ny, index // (nx * ny)
             point = Point(x * envelope.length.ticks, y * envelope.width.ticks,
-                          column_layer_z(z, envelope.height.ticks, nesting_ticks))
+                          column_layer_z(z, envelope.height.ticks, sink))
             position = Point(point.x + clearance, point.y + clearance, point.z + clearance)
             # A mixed-declared-type lattice group is only reached when every
             # item shares the same *achievable footprint set*, not necessarily the same
@@ -1906,24 +1910,25 @@ class HomogeneousBlockSolver:
             or container.void_fill_reserve_ratio > 0
         ):
             return False
+        # A quantity's instances share one immutable `Item`, so each is asked once.
         return all(
-            item.item.shape_type is ShapeType.RIGID_CUBOID
-            and item.item.group is None
-            and not item.item.tags
-            and not item.item.incompatible_tags
-            and not item.item.eligible_container_tags
-            and item.item.stackable
-            and not item.item.must_be_on_floor
-            and item.item.max_top_load is None
-            and item.item.max_stacked_items is None
-            and item.item.minimum_support_ratio == 0
-            and item.item.ground_contact_rule in (None, "free")
-            and item.item.nesting_height is None
-            and item.item.stop_index is None
+            item.shape_type is ShapeType.RIGID_CUBOID
+            and item.group is None
+            and not item.tags
+            and not item.incompatible_tags
+            and not item.eligible_container_tags
+            and item.stackable
+            and not item.must_be_on_floor
+            and item.max_top_load is None
+            and item.max_stacked_items is None
+            and item.minimum_support_ratio == 0
+            and item.ground_contact_rule in (None, "free")
+            and item.nesting_height is None
+            and item.stop_index is None
             # Block-on-block contacts would need a second implementation of the
             # stacking-group rule; the general solver already walks every edge.
-            and not item.item.accepts_stacking_groups
-            for item in items
+            and not item.accepts_stacking_groups
+            for item in {id(instance.item): instance.item for instance in items}.values()
         )
 
     @staticmethod
@@ -2609,8 +2614,12 @@ def _runs_greedy(order_name: str) -> bool:
 LATE_TYPE_REFINEMENT_WIDTH = 4
 
 
-def _start_config(order_name: str, config: PackingConfig) -> PackingConfig:
+def _start_config(order_name: str, config: PackingConfig, solver: object = None) -> PackingConfig:
     """The configuration one portfolio start searches with."""
+    if _is_added_block_start(solver) and config.profile.value == "quality":
+        # One plan, as `balanced` runs it by default: this start is there to be cheap, and a
+        # beam over container plans made it cost ten times the lattice it follows.
+        return replace(config, container_plan_beam_width=1, container_plan_node_limit=1)
     if _runs_greedy(order_name):
         return replace(
             config,
@@ -2638,6 +2647,11 @@ BLOCK_LOOKAHEAD_NODE_FACTOR = 64
 #: Lattice nodes the block start added to `fast` and `balanced` may enumerate per mode --
 #: the bound `quality` gives the same solver through `container_plan_node_limit`.
 BLOCK_START_NODE_LIMIT = 100_000
+
+#: The most `items x containers` a block start after a complete lattice may scan. Every
+#: container a start opens walks the items still left, so 10,000 items at six a box cost
+#: seconds in some engines; past this the lattice's own answer stands rather than spending the deadline.
+BLOCK_START_SCAN_LIMIT = 2_000_000
 
 #: Solver names a caller may pass in `PackingConfig.solvers`, in the order they will run.
 SOLVER_FACTORIES = {
@@ -2714,6 +2728,36 @@ def _runs_unsliced(solver: object) -> bool:
     start already gets all that is left, so no budgeted answer changes. O(1).
     """
     return getattr(solver, "name", "") == "homogeneous_blocks"
+
+
+def _is_added_block_start(solver: object) -> bool:
+    """Whether a start is the block start the portfolio adds (`_block_start`), which carries
+    its own node bound, rather than one the profile or the caller named. O(1)."""
+    return getattr(solver, "node_limit", None) is not None
+
+
+def _lattice_settles(solution: RawSolution, config: PackingConfig,
+                     objective_bound: "tuple[int, ...] | None") -> bool:
+    """Whether the search ends at a complete lattice answer.
+
+    It does where the score attains the request's lower bound on every position that decides
+    what is shipped and what it costs. The two geometric tie-breaks after them, unused volume
+    and stack height, are not asked: no search runs for those alone. Without a bound nothing is
+    proven. It also ends where the block start would scan past `BLOCK_START_SCAN_LIMIT`, which
+    settles the time and not the question. `O(n + c)`, the cost of scoring the answer.
+    """
+    placed = sum(container.placement_count for container in solution.containers)
+    if placed * len(solution.containers) > BLOCK_START_SCAN_LIMIT:
+        return True
+    if objective_bound is None:
+        return False
+    from .extensions import resolve_objective_scorer
+    score = resolve_objective_scorer(config.objective, config).score(solution)
+    return all(
+        achieved <= least
+        for position, achieved, least in zip(OBJECTIVE_ORDERS[config.objective], score, objective_bound)
+        if position not in GEOMETRIC_TIE_BREAKS
+    )
 
 
 def _start_budget(deadline: Deadline, effort_budget: EffortBudget | None, stats: SearchStats,
@@ -2848,19 +2892,23 @@ class SolverOrchestrator:
         spends its whole budget, so the low-latency profiles run them as one more start
         and let the score decide. Only where the lattice can express the whole request:
         a start that fell back to the per-item solver would repeat one already in the
-        portfolio. One item type is `GridSolver`'s case, and it is exact there.
+        portfolio. Every profile adds it to a request `GridSolver` takes: one lattice per
+        container is not always the densest packing of a type that is not a cube, and the
+        strip it leaves can hold turned copies.
         """
-        if config.profile.value not in ("fast", "balanced") or config.solvers:
+        if config.solvers or self.custom_solvers or self.custom_constraints:
             return None
-        if self.custom_solvers or self.custom_constraints or len({i.item.id for i in items}) < 2:
+        fungible = GridSolver().supports(items)
+        if config.profile.value not in ("fast", "balanced") and not fungible:
             return None
         # A lattice takes whichever type fills best; it cannot honour a caller's say over
         # which item goes first, so it stays out when the items do not all lead alike.
         if len({ordering_lead(i, config) for i in items}) > 1:
             return None
         modes = HomogeneousBlockSolver.MODES
-        if config.profile.value == "fast":
-            # One enumeration, the one the objective ranks by: `fast` is latency-bound.
+        if config.profile.value == "fast" or fungible:
+            # One enumeration, the one the objective ranks by: `fast` is latency-bound, and
+            # where every item is the same box the most pieces are also the most volume.
             modes = ("volume",) if _ranks_by_volume(config) else ("count",)
         solver = HomogeneousBlockSolver(modes=modes, node_limit=BLOCK_START_NODE_LIMIT)
         if not containers or not all(solver._supports(c, items, config) for c in containers):
@@ -2874,11 +2922,11 @@ class SolverOrchestrator:
             # A lattice ignores item order, so repeating it per ordering only burns budget.
             chosen = orders[:1] if getattr(solver, "order_insensitive", False) else orders
             starts.extend((solver, name, order) for name, order in chosen)
+        blocks = self._block_start(items, config, containers) if orders else None
         # Last, so a restart budget drops it first and the profile's own starts keep theirs.
-        if orders and (blocks := self._block_start(items, config, containers)) is not None:
-            starts.append((blocks, *orders[0]))
+        added = [] if blocks is None else [(blocks, *orders[0])]
         if config.container_plan_beam_width <= 1 or config.profile.value != "quality":
-            return starts
+            return [*starts, *added]
         greedy = [
             (solver, name, order)
             if getattr(solver, "name", "") == "homogeneous_blocks"
@@ -2890,17 +2938,21 @@ class SolverOrchestrator:
             None,
         )
         if extreme is None:
-            return greedy
+            return [*greedy, *added]
         item_types = sorted({item.item.id for item in items})
         neighborhoods = [
             (extreme[0], f"neighborhood:{item_type}", extreme[2])
             for item_type in item_types
         ]
         refinement = (extreme[0], "best:beam", extreme[2])
-        return [*greedy, *neighborhoods, refinement]
+        return [*greedy, *neighborhoods, refinement, *added]
 
-    def solve(self, items, containers, config, deadline, preloaded=()):
+    def solve(self, items, containers, config, deadline, preloaded=(), objective_bound=None):
         """Search for placements of `items`.
+
+        `objective_bound` is the request's lower bound in the objective's score order
+        (`bounds.for_request`), or `None` where none is stated. A complete lattice that attains
+        it ends the search (`_lattice_settles`).
 
         `preloaded` are the containers a request's fixed placements name, each holding only
         its fixed items, in the order they open (`fixed_placements.FixedLoad`). Every start
@@ -2908,12 +2960,15 @@ class SolverOrchestrator:
         """
         starts = self._starts(items, config, containers)
         effort_budget = config.effort_budget
+        cut_blocks = None
         if effort_budget is not None and effort_budget.max_restarts is not None:
+            cut_blocks = next(
+                (start for start in starts[effort_budget.max_restarts:] if _is_added_block_start(start[0])), None)
             starts = starts[:effort_budget.max_restarts]
         if self._eligible_for_concurrent_execution(deadline, config):
-            run = self._solve_concurrent(items, containers, config, deadline, starts, effort_budget, preloaded)
+            run = self._solve_concurrent(items, containers, config, deadline, starts, effort_budget, preloaded, objective_bound, cut_blocks)
         else:
-            run = self._solve_sequential(items, containers, config, deadline, starts, effort_budget, preloaded)
+            run = self._solve_sequential(items, containers, config, deadline, starts, effort_budget, preloaded, objective_bound, cut_blocks)
         return self._without_a_block_start_that_only_ties(run, starts, config)
 
     @staticmethod
@@ -2924,11 +2979,12 @@ class SolverOrchestrator:
         the ranking falls to the solver name, which would hand the result to a lattice
         that knows nothing of the orderings the profile's own starts honour.
         """
-        if not starts or getattr(starts[-1][0], "node_limit", None) is None:
+        added_start = next((start for start in starts if _is_added_block_start(start[0])), None)
+        if added_start is None:
             return run
         from .extensions import resolve_objective_scorer
         scorer = resolve_objective_scorer(config.objective, config)
-        added = f"{starts[-1][0].name}:{starts[-1][1]}"
+        added = f"{added_start[0].name}:{added_start[1]}"
         own = [scorer.score(solution) for solution in run.solutions if solution.solver_name != added]
         if not own:
             return run
@@ -2962,16 +3018,30 @@ class SolverOrchestrator:
             and isinstance(self.container_selector, DefaultContainerSelector)
         )
 
-    def _solve_sequential(self, items, containers, config, deadline, starts, effort_budget, preloaded=()):
+    @staticmethod
+    def _restore_block_start(starts, records, cut_blocks):
+        """Give the last slot to the block start a restart budget cut, after a complete lattice.
+
+        No other start runs then, so the slot is free, and the budget buys the one start that
+        can still improve the answer. A budget of one has no slot left.
+        """
+        if cut_blocks is not None and len(starts) > 1:
+            starts[-1] = cut_blocks
+            records[-1] = StartRecord(f"{cut_blocks[0].name}:{cut_blocks[1]}", False, False, False)
+
+    def _solve_sequential(self, items, containers, config, deadline, starts, effort_budget, preloaded=(), objective_bound=None, cut_blocks=None):
         results = []
         weights = _slice_weights(starts)
         completed_orders: dict[str, tuple] = {}
+        only_blocks_left = False
         records = [
             StartRecord(f"{solver.name}:{order_name}", False, False, False)
             for solver, order_name, _ in starts
         ]
         for position, (solver, order_name, order) in enumerate(starts):
             if deadline.expired: break
+            if only_blocks_left and not _is_added_block_start(solver):
+                continue
             if order_name.startswith("neighborhood:") or order_name.endswith(":beam"):
                 from .extensions import resolve_objective_scorer
                 scorer = resolve_objective_scorer(config.objective, config)
@@ -3004,7 +3074,7 @@ class SolverOrchestrator:
             starts_left = sum(weights[position:])
             weight = starts_left if _runs_unsliced(solver) else weights[position]
             budget = _start_budget(deadline, effort_budget, stats, starts_left, weight)
-            start_config = _start_config(order_name, config)
+            start_config = _start_config(order_name, config, solver)
             packed, unpacked, exhaustive, reached, dominant_lattice = self._across_containers(solver, order, containers, start_config, stats, budget, preloaded)
             wall_reached, effort_reached = _limits_reached(reached, budget.effort_stopped, budget.remaining_ns)
             unpacked = _effort_limited(unpacked, effort_reached)
@@ -3014,29 +3084,24 @@ class SolverOrchestrator:
             ))
             completed_orders[start_id] = (solver, order_name, order)
             records[position] = StartRecord(start_id, True, not reached, reached)
-            # A single item type's densest possible packing is the regular lattice grid
-            # just tried: no other solver in this portfolio can place it in fewer
-            # containers or less unused volume/height once it has placed everything,
-            # so remaining starts -- typically a slow per-candidate search that treats
-            # every instance separately -- can only spend what is left of the deadline
-            # on an answer that is provably no better.
+            # A complete lattice ends the search where it attains the request's bound, and
+            # elsewhere leaves the added block start alone to run: it can fill the strip a lattice
+            # leaves, and it is bounded, where a per-item search spends what is left of the
+            # deadline.
             #
-            # That claim only holds when the lattice arithmetic was actually used:
-            # `GridSolver.pack_one` silently delegates to `ExtremePointSolver` per
-            # container when the lattice cannot express that container's rules (or,
-            # for a mixed-type request, when a caller names "grid" explicitly via
-            # `config.solvers` and bypasses the orchestrator's own homogeneity check).
-            # A delegated result is an ordinary beam-search answer, not a proven
-            # optimum -- short-circuiting on it discarded a genuinely better start
-            # whenever the delegate happened to finish (which, being time-bound, was
-            # itself budget-dependent), producing a *worse* chosen packing from a
-            # *larger* time budget. `dominant_lattice` is true only when
-            # every container this start packed actually went through the lattice.
+            # `dominant_lattice` is true only when every container this start packed went
+            # through the lattice. `GridSolver.pack_one` delegates to `ExtremePointSolver` where
+            # the lattice cannot express a container's rules, and a delegated result is an
+            # ordinary search answer whose completion depends on the budget: stopping on it
+            # chose a *worse* packing from a *larger* time budget.
             if dominant_lattice and not unpacked:
-                break
-        return self._finish_portfolio(items, containers, deadline, results, records, preloaded)
+                if _lattice_settles(results[-1], config, objective_bound):
+                    break
+                only_blocks_left = True
+                self._restore_block_start(starts, records, cut_blocks)
+        return self._finish_portfolio(items, containers, config, deadline, results, records, preloaded)
 
-    def _solve_concurrent(self, items, containers, config, deadline, starts, effort_budget, preloaded=()):
+    def _solve_concurrent(self, items, containers, config, deadline, starts, effort_budget, preloaded=(), objective_bound=None, cut_blocks=None):
         """Runs every start after the first one concurrently, in separate processes.
 
         The first start always runs in-process, exactly as `_solve_sequential`
@@ -3068,7 +3133,7 @@ class SolverOrchestrator:
         identical no matter how the pool interleaves the work.
         """
         if not starts or deadline.expired:
-            return self._finish_portfolio(items, containers, deadline, [], [
+            return self._finish_portfolio(items, containers, config, deadline, [], [
                 StartRecord(f"{solver.name}:{order_name}", False, False, False)
                 for solver, order_name, _ in starts
             ], preloaded)
@@ -3086,7 +3151,7 @@ class SolverOrchestrator:
             probe = ProcessPoolExecutor(max_workers=1)
         except (NotImplementedError, OSError):
             return self._solve_sequential(
-                items, containers, config, deadline, starts, effort_budget, preloaded
+                items, containers, config, deadline, starts, effort_budget, preloaded, objective_bound, cut_blocks
             )
         else:
             probe.shutdown(wait=True)
@@ -3108,12 +3173,15 @@ class SolverOrchestrator:
         records[0] = StartRecord(start_id0, True, not reached0, reached0)
 
         remaining = list(enumerate(starts))[1:]
-        # Same correction as the sequential path: only a genuine lattice
-        # construction is provably no worse than what remains, never a GridSolver
-        # delegate result -- see `_solve_sequential`'s identical check for the full
-        # rationale.
-        short_circuit = dominant_lattice0 and not unpacked0
-        if remaining and not short_circuit and not deadline.expired:
+        # The sequential path's rule: see `_solve_sequential`.
+        if dominant_lattice0 and not unpacked0:
+            settled = _lattice_settles(results[0], config, objective_bound)
+            if not settled:
+                self._restore_block_start(starts, records, cut_blocks)
+            remaining = [] if settled else [
+                entry for entry in enumerate(starts) if _is_added_block_start(entry[1][0])
+            ]
+        if remaining and not deadline.expired:
             absolute_deadline_ns = monotonic_ns() + deadline.remaining_ns
             container_selector = self.container_selector
             worker_count = min(config.parallel_starts, len(remaining))
@@ -3136,9 +3204,9 @@ class SolverOrchestrator:
                 records[position] = StartRecord(start_id, True, not reached, reached)
 
         results = [result for result in results if result is not None]
-        return self._finish_portfolio(items, containers, deadline, results, records, preloaded)
+        return self._finish_portfolio(items, containers, config, deadline, results, records, preloaded)
 
-    def _finish_portfolio(self, items, containers, deadline, results, records, preloaded=()):
+    def _finish_portfolio(self, items, containers, config, deadline, results, records, preloaded=()):
         global_deadline = deadline.expired
         records = [
             replace(record, global_deadline_reached=global_deadline)
@@ -3149,7 +3217,7 @@ class SolverOrchestrator:
             results = [RawSolution(
                 fallback_id,
                 tuple(preloaded),
-                tuple(UnpackedItem(i, *self._unpacked_reason(i, containers, True)) for i in items),
+                tuple(UnpackedItem(i, *self._unpacked_reason(i, containers, config, True)) for i in items),
                 SearchStats(),
                 True,
             )]
@@ -3162,10 +3230,12 @@ class SolverOrchestrator:
             ))
         return PortfolioRun(tuple(results), tuple(records))
 
-    def _unpacked_reason(self, instance, containers, reached):
+    def _unpacked_reason(self, instance, containers, config, reached):
+        # Asked of the envelope, as the search and the validator ask it: an item too large only
+        # with its clearance is too large in every rotation, not restricted to a wrong one.
         dimension_fit = any(
             any(
-                _fits_alone(container, dimensions)
+                _fits_alone(container, dimensions.expand(config.clearance))
                 for _, dimensions in instance.dimensions.unique_rotations(
                     instance.item.allowed_rotations
                 )
@@ -3180,7 +3250,7 @@ class SolverOrchestrator:
         # act on.
         fits_with_any_rotation = any(
             any(
-                _fits_alone(container, dimensions)
+                _fits_alone(container, dimensions.expand(config.clearance))
                 for _, dimensions in instance.dimensions.unique_rotations(Rotation.all())
             )
             for container in containers
@@ -3574,7 +3644,7 @@ class SolverOrchestrator:
         unpacked = []
         opened = self._opened_by_type(incumbent.packed)
         for instance in incumbent.remaining:
-            reason, details = self._unpacked_reason(instance, containers, reached)
+            reason, details = self._unpacked_reason(instance, containers, config, reached)
             if reason == "no_feasible_placement" and self._support_is_the_blocker(
                 instance, incumbent.packed, config
             ):
@@ -3741,15 +3811,20 @@ class SolverOrchestrator:
         Both plans are built and the objective's own score keeps the better, the first on a
         tie, so no answer costs more than before. Twice the container-planning work, for
         this objective only.
+
+        A limit that stops the second plan leaves the first one standing and marks the start
+        as cut: with more budget the second might have cost less, and that flag is the only
+        thing that tells the caller so.
         """
         plan = self._greedy_plan(solver, items, containers, config, stats, deadline, opened, False)
         if config.objective != "lowest_cost" or not isinstance(self.container_selector, DefaultContainerSelector):
             return plan
-        if plan[3] or deadline.expired or not _projected_cost_can_beat(plan[0], containers):
+        if plan[3] or not _projected_cost_can_beat(plan[0], containers):
             return plan
         projected = self._greedy_plan(solver, items, containers, config, stats, deadline, opened, True)
         if projected[3]:
-            return plan
+            packed, unpacked, _, _, dominant_lattice = plan
+            return packed, unpacked, False, True, dominant_lattice
         first = self._score_plan(plan[0], tuple(u.instance for u in plan[1]), config)
         second = self._score_plan(projected[0], tuple(u.instance for u in projected[1]), config)
         return projected if second < first else plan
@@ -3801,7 +3876,7 @@ class SolverOrchestrator:
         unpacked = []
         opened = self._opened_by_type(packed)
         for instance in remaining:
-            reason, details = self._unpacked_reason(instance, containers, reached)
+            reason, details = self._unpacked_reason(instance, containers, config, reached)
             if reason == "no_feasible_placement" and self._support_is_the_blocker(instance, packed, config):
                 reason = "insufficient_support"
             if reason == "no_feasible_placement":

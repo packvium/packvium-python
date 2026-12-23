@@ -107,7 +107,7 @@ class Packer:
         scope = use_trace(self.trace) if self.trace is not None else nullcontext()
         with scope:
             portfolio = orchestrator.solve(fixed.free, request.containers, self.config, deadline,
-                                           fixed.containers)
+                                           fixed.containers, objective_bound)
         raw_solutions = portfolio.solutions
         request_order = {item.id: index for index, item in enumerate(items)}
         ranked = []

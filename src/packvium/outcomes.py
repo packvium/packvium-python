@@ -171,12 +171,36 @@ def _admitted_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     admission commerce and revisions use). A number past that range is kept as it was given,
     an `int` as an `int` and a float as a float, and two such numbers are one value when their
     exact mathematical values are equal, which is how Python compares them (: the
-    owner's decision of 2026-12-19, no range refusal). O(fields)."""
+    owner's decision of 2026-12-19, no range refusal). A NaN at any depth is refused: it equals
+    nothing, itself included, so no redelivery of the event could ever match. O(payload)."""
     admitted: dict[str, Any] = {}
+    for name in sorted(payload):
+        if _holds_nan(payload[name]):
+            raise ValueError(f"payload field {name!r} is not a number")
     for name, value in payload.items():
-        integer = json_integer(value)
-        admitted[name] = value if integer is None else integer
+        admitted[name] = _admitted_value(value)
     return admitted
+
+
+def _holds_nan(value: Any) -> bool:
+    if isinstance(value, float):
+        return value != value
+    if isinstance(value, Mapping):
+        return any(_holds_nan(entry) for entry in value.values())
+    return isinstance(value, (list, tuple)) and any(_holds_nan(entry) for entry in value)
+
+
+def _admitted_value(value: Any) -> Any:
+    """One payload value, its nested lists and maps copied too: the caller keeps the ones it
+    passed, and changing them must not rewrite a recorded event."""
+    if isinstance(value, Mapping):
+        return ReadOnlyDict((name, _admitted_value(entry)) for name, entry in value.items())
+    if isinstance(value, list):
+        return [_admitted_value(entry) for entry in value]
+    if type(value) is tuple:
+        return tuple(_admitted_value(entry) for entry in value)
+    integer = json_integer(value)
+    return value if integer is None else integer
 
 
 # --------------------------------------------------------------------------------- ledger

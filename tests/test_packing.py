@@ -93,6 +93,16 @@ def test_keep_upright_forbids_the_rotation_that_would_have_helped():
     assert unpacked.proof.level == "proven"
 
 
+def test_an_item_only_its_clearance_keeps_out_is_not_blamed_on_its_rotations():
+    # 100 mm in a 100 mm box, and 110 mm once 5 mm is kept free on each side: no rotation
+    # helps, so naming the one allowed rotation would send the caller to change the wrong thing.
+    items = [item("cube", 100, 100, 100, keep_upright=True)]
+    result = pack(items, [container("box", 100, 100, 100)], PackingConfig(clearance=Length.of("5", "mm")))
+    unpacked, = result.unpacked
+    assert unpacked.reason == "no_compatible_container_dimensions"
+    assert unpacked.proof.level == "proven"
+
+
 def test_a_final_layout_with_only_partial_support_reports_insufficient_support():
     """`base` (high priority, forced onto the floor) leaves only half its
     footprint available to support `topper`, whose own footprint exactly matches the

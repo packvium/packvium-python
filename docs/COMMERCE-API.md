@@ -280,7 +280,9 @@ Predicates and priorities follow these rules:
   including inside lists and objects.
 - `in` and `not_in` test list elements, string substrings, or object keys. Object
   values are not members. A non-string context value cannot be a substring or an
-  object key.
+  object key. A number or a boolean as the value holds nothing to test: once such a
+  rule is reached the call is refused with `document.policy_rules: an in/not_in predicate
+  needs a list, object or string value`.
 - A missing context field matches neither binary operator, including its negated form.
 - A rule priority is an exact integer within `±(2^53 − 1)`, like every commerce integer.
 - Every number in a predicate `value` or in `request.context`, at any depth, is held to

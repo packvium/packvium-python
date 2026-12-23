@@ -301,3 +301,24 @@ def test_an_event_type_read_back_as_text_is_taken_as_in_1_13():
         OutcomeEvent("e2", "d1", "no_such_type", {}, 1)  # type: ignore[arg-type]
     with pytest.raises(UnsupportedOutcomeFieldError, match="unsupported event type"):
         OutcomeEvent("e3", "d1", 7, {}, 1)  # type: ignore[arg-type]
+
+
+class TestAPayloadIsAPrivateNumberChecked:
+    @pytest.mark.parametrize("score", [float("nan"), [1, float("nan")], {"a": [float("nan")]}])
+    def test_a_nan_is_refused_at_any_depth(self, score):
+        # It equals nothing, so a redelivery of the event could never match the recorded one.
+        with pytest.raises(ValueError, match="payload field 'objective_score' is not a number"):
+            chosen(score)
+
+    def test_an_infinity_is_a_number(self):
+        assert chosen(float("inf")).payload["objective_score"] == float("inf")
+
+    def test_a_nested_tuple_is_recorded_as_one(self):
+        assert chosen((1.0, [2])).payload["objective_score"] == (1, [2])
+
+    def test_changing_a_nested_list_afterwards_changes_nothing_recorded(self):
+        score = [1, {"deep": [2]}]
+        event = chosen(score)
+        score.append(3)
+        score[1]["deep"].append(4)
+        assert event.payload["objective_score"] == [1, {"deep": [2]}]

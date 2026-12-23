@@ -122,6 +122,16 @@ def test_a_fixed_container_is_kept_when_no_free_item_fits_in_it():
     assert [p["item_id"] for p in result["containers"][0]["placements"]] == ["cube#1"]
 
 
+@pytest.mark.parametrize("profile", ["fast", "balanced", "quality"])
+def test_a_request_whose_every_item_is_fixed_leaves_the_search_nothing_to_do(profile):
+    result = pack_from_dict(request(items=[cube(2)], placements=[fixed("0"), fixed("100")],
+                                    configuration={"solver_profile": profile}))
+    assert result["status"] in ("feasible", "optimal")
+    assert result["unpacked_items"] == []
+    assert len(result["containers"]) == 1
+    assert len(fixed_rows(result)) == 2
+
+
 def test_a_fixed_container_survives_a_search_that_runs_out_of_effort():
     data = request(items=[cube(40)], containers=[box(quantity=20)],
                    placements=[fixed(), fixed(instance=2)],

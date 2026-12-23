@@ -63,6 +63,13 @@ NOT_OBJECTS: dict[str, str] = {
     "container-flat-bag-orientation": "`bag_orientation` defaults to flat, so a flat bag that names "
                                       "it cannot be told apart from one that does not",
     "obstacle-additional-boxes-not-list": "an Obstacle holds its additional boxes as a tuple",
+    "axles-not-list": "a Container holds its axles as a pair of Axle",
+    "axles-empty": "a Container holds its axles as a pair of Axle",
+    "axles-one": "a Container holds its axles as a pair of Axle",
+    "axles-three": "a Container holds its axles as a pair of Axle",
+    "axles-entry-not-object": "an axle that is not an object is not an Axle",
+    "axles-position-missing": "Axle requires a position",
+    "axles-position-null": "Axle requires a position",
     "request-not-object": "a request that is not an object has no objects",
     "items-missing": "Packer.pack takes the items as an argument",
     "items-not-list": "Packer.pack takes the items as a sequence of Item",
@@ -179,7 +186,7 @@ DIFFERENT_ON_PURPOSE: dict[str, str] = {
 }
 
 #: Pinned, so the skip set cannot grow without this line changing too.
-SKIPPED = 132
+SKIPPED = 139
 
 
 @dataclass(frozen=True)

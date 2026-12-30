@@ -24,7 +24,8 @@
   and `Container::new(id, inner_dimensions)` fill every other field with the value a JSON
   request gets when it leaves that field out. Set the rest with struct update syntax
   (`Item { stackable: false, ..Item::new(...) }`), which keeps compiling when a release adds a
-  field. A full struct literal does not.
+  field. A full struct literal does not. Since 1.15, `RateTable::new(weight_brackets_g, prices_minor)`
+  works the same way, and `Axle` is exported beside it.
 - **Stacking groups.** `stacking_group` (a non-empty string, default none) names an
   item's class. `accepts_stacking_groups` (non-empty strings, default empty) lists the classes
   it may carry directly on its top face.
@@ -225,6 +226,9 @@
   - `effort_budget` bounds all four stable implementations by counted work instead of
     wall-clock time. In code it is Python `packvium.EffortBudget`, PHP
     `Packvium\Config\EffortBudget` and Rust `packvium_core::EffortBudget`.
+    When it stops the search with units left, one short step places what it can of them in the
+    last container and further ones. That step may use the budget once more, outside the
+    reported counters, and `effort_limit_reached` stays true even when every unit is packed.
   - `solvers` is an ordered list. Every named strategy is run, stable ties prefer the earlier
     name, and an unknown name is a structured error.
   - The optional `shipping_cost` objective accepts exact dimensional-weight divisor/unit

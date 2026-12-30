@@ -591,3 +591,11 @@ class TestQuoteAmountsAreHeldToTheExactIntegerCeiling:
         with pytest.raises(CommerceInputError) as caught:
             ceiling_quote(rate_per_kg=CEILING + 1, volume_mm3=(CEILING + 1) * 5000)
         assert str(caught.value).startswith("document.tariffs[0].versions[0].cost_per_dimensional_kg_minor")
+
+
+@pytest.mark.parametrize("section", ["tariffs", "policy_rules", "catalogs"])
+def test_a_null_section_is_an_absent_one(section):
+    """Rust, JavaScript, PHP and Java already read it so."""
+    assert load_document({section: None}).catalogs == {}
+    result = catalog_version_info({section: None}, {"catalog_id": "c", "resolved_at": 0})
+    assert result["error"]["code"] == "catalog_not_found"

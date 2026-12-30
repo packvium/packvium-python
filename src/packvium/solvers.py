@@ -3,7 +3,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import replace
 import heapq
-from itertools import accumulate
+from itertools import accumulate, islice
 
 from ._compat import dataclass
 from time import monotonic_ns
@@ -15,14 +15,14 @@ from .config import PackingConfig
 from .effort import EffortBudget
 # `_grams` rather than a local ceil-div: the round-up from ticks to whole grams is the
 # published billing rule, and a second copy of it could drift a bracket.
-from .extensions import UNPRICEABLE_MINOR, _grams
+from .extensions import UNPRICEABLE_MINOR, _grams, unpriceable_container
 from .constraints import (AxleLoadConstraint, CompatibilityConstraint, ConstraintContext, ConstraintResult,
                           ContainerEligibilityConstraint, FloorConstraint, LoadUnit, PlacementConstraint,
                           RIDES_THE_WHOLE_ROUTE, RouteOrderConstraint,
                           StopAccessibilityConstraint, SupportConstraint,
                           TagCountConstraint, TopLoadConstraint, active_constraints, direct_support_view,
                           is_position_independent, load_units, top_loads, usable_volume)
-from . import hull, made_to_measure
+from . import block_beam, hull, made_to_measure
 from .geometry import (AxisAlignedBox, Dimensions, Point, Rotation, ShapeType,
                        dimensional_weight)
 from .flat_bag import as_dimensions, fits_alone
@@ -2257,6 +2257,82 @@ class HomogeneousBlockSolver:
         return True
 
 
+class BlockBeamSolver:
+    """Beam search over single-type blocks, the start `BLOCK_BEAM_START` adds.
+
+    `block_beam.BlockBeamSearch` chooses the blocks on integers; this class counts its nodes
+    against the budget and sets the members through `HomogeneousBlockSolver`, whose scope it
+    shares. `max_nodes` bounds each container, so an effort budget is not spent on the first
+    one alone; the clock is a safety cutoff, and a search it stops still returns its best
+    load. Not a name a caller may pass, so it is not in `SOLVER_FACTORIES`.
+    """
+
+    name = "block_beam"
+    order_insensitive = True
+
+    def __init__(self, max_nodes: int):
+        self.max_nodes = max_nodes
+        self._blocks = HomogeneousBlockSolver()
+
+    def supports(self, container: Container, items: Sequence[ItemInstance], config: PackingConfig) -> bool:
+        return self._blocks._supports(container, items, config)
+
+    def pack_one(self, container, sequence, items, config, stats, deadline):
+        remaining: dict[str, list[ItemInstance]] = {}
+        for instance in items:
+            remaining.setdefault(instance.item.id, []).append(instance)
+        item_ids = sorted(remaining)
+        forms = [self._blocks._forms(remaining[item_id][0], config) for item_id in item_ids]
+        state = ContainerState(container, sequence)
+        node_ceiling = stats.search_nodes_expanded + self.max_nodes
+
+        def spend() -> bool:
+            if deadline.expired or stats.search_nodes_expanded >= node_ceiling:
+                return False
+            stats.search_nodes_expanded += 1
+            return True
+
+        inner = container.inner_dimensions
+        # Rank only loads the remaining placement and candidate budgets can commit.
+        attempts, candidates = deadline.placement_ceilings(stats)
+        limits = [container.max_items]
+        if attempts is not None:
+            limits.append(attempts - stats.placements_attempted)
+        if candidates is not None:
+            limits.append(candidates - stats.candidates_evaluated)
+        blocks = block_beam.BlockBeamSearch(
+            (inner.length.ticks, inner.width.ticks, inner.height.ticks),
+            [
+                block_beam.BlockType(
+                    tuple((step_x, step_y, step_z) for _, _, _, step_x, step_y, step_z, _ in type_forms),
+                    type_forms[0][6], remaining[item_id][0].weight.ticks, len(remaining[item_id]),
+                )
+                for item_id, type_forms in zip(item_ids, forms)
+            ],
+            max_pieces=min((limit for limit in limits if limit is not None), default=None),
+            max_weight=None if container.max_payload is None else container.max_payload.ticks,
+            by_volume=_ranks_by_volume(config),
+            spend=spend,
+        ).run()
+        # Lowest first, so a block finds everything it rests on already set.
+        for block in sorted(blocks, key=lambda block: (block.box[2], block.box[1], block.box[0])):
+            item_id = item_ids[block.type_index]
+            rotation, physical, envelope, *_, volume = forms[block.type_index][block.form_index]
+            nx, ny, nz = block.counts
+            x1, y1, z1, x2, y2, z2 = block.box
+            count = nx * ny * nz
+            lattice = _HomogeneousBlock(
+                Space(Point(x1, y1, z1), Dimensions(Length(x2 - x1), Length(y2 - y1), Length(z2 - z1))),
+                item_id, rotation, physical, envelope, nx, ny, nz, count, count * volume, (),
+            )
+            if not self._blocks._commit(state, lattice, remaining, config, stats, deadline):
+                break
+        unpacked = tuple(instance for item_id in item_ids for instance in remaining[item_id])
+        if unpacked and (stats.placements_attempted == attempts or stats.candidates_evaluated == candidates):
+            deadline.effort_stops()
+        return SingleContainerSolution(state, unpacked, False, deadline.stopped)
+
+
 def _placed_volume(state: ContainerState) -> int:
     return sum(p.dimensions.volume for p in state.placements)
 
@@ -2616,7 +2692,8 @@ LATE_TYPE_REFINEMENT_WIDTH = 4
 
 def _start_config(order_name: str, config: PackingConfig, solver: object = None) -> PackingConfig:
     """The configuration one portfolio start searches with."""
-    if _is_added_block_start(solver) and config.profile.value == "quality":
+    if ((_is_added_block_start(solver) or isinstance(solver, BlockBeamSolver))
+            and config.profile.value == "quality"):
         # One plan, as `balanced` runs it by default: this start is there to be cheap, and a
         # beam over container plans made it cost ten times the lattice it follows.
         return replace(config, container_plan_beam_width=1, container_plan_node_limit=1)
@@ -2652,6 +2729,20 @@ BLOCK_START_NODE_LIMIT = 100_000
 #: container a start opens walks the items still left, so 10,000 items at six a box cost
 #: seconds in some engines; past this the lattice's own answer stands rather than spending the deadline.
 BLOCK_START_SCAN_LIMIT = 2_000_000
+
+#: Whether the `quality` profile, and `balanced` under `maximum_volume`, also start
+#: `BlockBeamSolver`. Off: an experiment with no key in the request, because switching it on
+#: moves answers and has to land in every engine at once.
+BLOCK_BEAM_START = False
+#: Search nodes one container's block beam may spend. On the eleven
+#: BR instances 3 000 load 94.8 % of the volume on average, 10 000 95.5 % and 30 000 95.7 %.
+BLOCK_BEAM_NODE_LIMIT = 10_000
+#: The same under `balanced`, which is chosen for its speed: on 80 BR instances not used to
+#: build the search, a tenth of the nodes keeps 84 % of the volume it adds.
+BALANCED_BLOCK_BEAM_NODE_LIMIT = 1_000
+
+#: Container types a round of finishing an order may try.
+FINISHING_TYPES = 8
 
 #: Solver names a caller may pass in `PackingConfig.solvers`, in the order they will run.
 SOLVER_FACTORIES = {
@@ -2915,6 +3006,22 @@ class SolverOrchestrator:
             return None
         return solver
 
+    def _block_beam_start(self, items, config, containers):
+        """The block beam `BLOCK_BEAM_START` adds, or `None`: under the same conditions as
+        `_block_start`, for the searches that are given time to look for a denser load."""
+        if not BLOCK_BEAM_START or config.solvers or self.custom_solvers or self.custom_constraints:
+            return None
+        if config.profile.value != "quality" and not (
+                config.profile.value == "balanced" and _ranks_by_volume(config)):
+            return None
+        if len({ordering_lead(i, config) for i in items}) > 1:
+            return None
+        solver = BlockBeamSolver(
+            BLOCK_BEAM_NODE_LIMIT if config.profile.value == "quality" else BALANCED_BLOCK_BEAM_NODE_LIMIT)
+        if not containers or not all(solver.supports(c, items, config) for c in containers):
+            return None
+        return solver
+
     def _starts(self, items, config, containers=()):
         orders = self._orders(items, config)
         starts = []
@@ -2925,6 +3032,8 @@ class SolverOrchestrator:
         blocks = self._block_start(items, config, containers) if orders else None
         # Last, so a restart budget drops it first and the profile's own starts keep theirs.
         added = [] if blocks is None else [(blocks, *orders[0])]
+        if orders and (beam := self._block_beam_start(items, config, containers)) is not None:
+            added.append((beam, *orders[0]))
         if config.container_plan_beam_width <= 1 or config.profile.value != "quality":
             return [*starts, *added]
         greedy = [
@@ -2973,25 +3082,27 @@ class SolverOrchestrator:
 
     @staticmethod
     def _without_a_block_start_that_only_ties(run, starts, config):
-        """Drop the added block start's answer unless it strictly beats the profile's own.
+        """Drop an added block start's answer unless it strictly beats the profile's own.
 
-        The start is there to improve an answer, not to replace an equal one: on a tie
+        Such a start is there to improve an answer, not to replace an equal one: on a tie
         the ranking falls to the solver name, which would hand the result to a lattice
         that knows nothing of the orderings the profile's own starts honour.
         """
-        added_start = next((start for start in starts if _is_added_block_start(start[0])), None)
-        if added_start is None:
+        added = {
+            f"{solver.name}:{name}" for solver, name, _ in starts
+            if _is_added_block_start(solver) or isinstance(solver, BlockBeamSolver)
+        }
+        if not added:
             return run
         from .extensions import resolve_objective_scorer
         scorer = resolve_objective_scorer(config.objective, config)
-        added = f"{added_start[0].name}:{added_start[1]}"
-        own = [scorer.score(solution) for solution in run.solutions if solution.solver_name != added]
+        own = [scorer.score(solution) for solution in run.solutions if solution.solver_name not in added]
         if not own:
             return run
         best_own = min(own)
         kept = tuple(
             solution for solution in run.solutions
-            if solution.solver_name != added or scorer.score(solution) < best_own
+            if solution.solver_name not in added or scorer.score(solution) < best_own
         )
         return PortfolioRun(kept, run.starts)
 
@@ -3228,7 +3339,123 @@ class SolverOrchestrator:
                 False,
                 global_deadline_reached=global_deadline,
             ))
+        elif config.effort_budget is not None:
+            best = min(range(len(results)), key=lambda index: (
+                self._score_plan(results[index].containers, [u.instance for u in results[index].unpacked], config),
+                results[index].solver_name))
+            results[best] = self._finished_order(results[best], containers, config, deadline, len(preloaded))
         return PortfolioRun(tuple(results), tuple(records))
+
+    def _finished_order(self, raw, containers, config, deadline, fixed):
+        """`raw` with its leftover units placed, when the effort budget cut it.
+
+        A budget spent choosing among container types leaves units behind that a few more
+        placements would ship. This step does not choose: it tops up the container opened last,
+        unless that is one of the `fixed`, then opens further ones, trying at most
+        `FINISHING_TYPES` types a round. It runs on the portfolio's best answer only, so a start
+        that packed everything is never replaced, and spends at most the start's budget once
+        more. That work is outside the reported counters, which stay within the caller's limits
+, and the answer still says the budget stopped the search. A container its rate
+        table cannot price is never kept: it would turn a shippable answer into a refusal.
+        """
+        if not raw.unpacked or not raw.effort_limit_reached:
+            return raw
+        stats = SearchStats()
+        budget = deadline.with_effort(config.effort_budget, stats)
+        config = _start_config("volume:greedy", config)
+        solver = ExtremePointSolver(self.custom_constraints)
+        packed = list(raw.containers)
+        remaining = sorted((u.instance for u in raw.unpacked), key=lambda i: self._volume_order(i, config))
+
+        def filled(container, sequence, units):
+            if budget.expired:
+                return None
+            try:
+                one, _ = self._trial(solver, container, sequence, units, config, stats, budget)
+            except TimeLimitReached:
+                return None
+            if not one.state.placement_count:
+                return None
+            closed, _ = self._packed_state(one.state)
+            return one if unpriceable_container((closed,), config) is None else None
+
+        if len(packed) > fixed:
+            last = packed[-1]
+            declared = next(c for c in containers if c.id == last.container.id)
+            held = [placement.instance for placement in last.expand_placements()]
+            units = sorted([*held, *remaining], key=lambda i: self._volume_order(i, config))
+            one = filled(declared, last.sequence, units)
+            if one is not None and one.state.placement_count > len(held):
+                packed[-1], ids = self._packed_state(one.state)
+                remaining = [unit for unit in units if unit.id not in ids]
+
+        maximum = config.max_containers if config.max_containers is not None else len(packed) + len(remaining)
+        while remaining and len(packed) < maximum:
+            opened = self._opened_by_type(packed)
+            best_score = best = None
+            for container in self._finishing_types(remaining, containers, opened, config):
+                sequence = 1 + max((c.sequence for c in packed if c.container.id == container.id), default=0)
+                one = filled(container, sequence, remaining)
+                if one is None:
+                    continue
+                score = self._round_score(one, remaining, config)
+                if best_score is None or score < best_score:
+                    best_score, best = score, one
+                if one.state.placement_count == len(remaining):
+                    break
+            if best is None:
+                break
+            closed, ids = self._packed_state(best.state)
+            packed.append(closed)
+            remaining = [unit for unit in remaining if unit.id not in ids]
+
+        def score(boxes, units):
+            return self._score_plan(boxes, units, config)
+
+        if score(packed, remaining) >= score(raw.containers, [u.instance for u in raw.unpacked]):
+            return raw
+        stated = {u.instance.id: u for u in raw.unpacked}
+        return replace(raw, containers=tuple(packed), exhaustive=False, unpacked=tuple(
+            stated.get(unit.id) or UnpackedItem(unit, "effort_limit") for unit in remaining))
+
+    @staticmethod
+    def _volume_order(instance, config) -> tuple:
+        dimensions = instance.dimensions
+        return (*ordering_lead(instance, config), -dimensions.volume, -dimensions.max_edge,
+                -instance.weight.ticks, instance.id)
+
+    @staticmethod
+    def _finishing_types(units, containers, opened, config):
+        """The container types worth a trial for these units: the cheapest that could hold them
+        all by size, volume and weight, then the roomiest that could. Where none could, the
+        roomiest that hold any unit. For u units, T types and d distinct items,
+        expected O(u + T log(T+1) + T*d) with bounded eligibility checks."""
+        distinct = list({unit.item.id: unit for unit in units}.values())
+        volume = sum(item_occupied_volume(unit) for unit in units)
+        weight = sum(unit.weight.ticks for unit in units)
+
+        def holds(container, unit) -> bool:
+            tags = unit.item.eligible_container_tags
+            return (not tags or bool(tags & container.tags)) and any(
+                _fits_alone(container, dimensions.expand(config.clearance))
+                for _, dimensions in unit.dimensions.unique_rotations(unit.item.allowed_rotations)
+            )
+
+        def could_hold_all(container) -> bool:
+            return (
+                container.inner_dimensions.volume >= volume
+                and (container.max_payload is None or container.max_payload.ticks >= weight)
+                and all(holds(container, unit) for unit in distinct)
+            )
+
+        in_stock = [c for c in containers if c.quantity is None or opened.get(c.id, 0) < c.quantity]
+        cheapest = sorted(in_stock, key=lambda c: (c.cost_minor, c.inner_dimensions.volume, c.id))
+        roomiest = sorted(in_stock, key=lambda c: (-c.inner_dimensions.volume, c.cost_minor, c.id))
+        chosen = list(islice(filter(could_hold_all, cheapest), FINISHING_TYPES - 1))
+        if not chosen:
+            return list(islice((c for c in roomiest if any(holds(c, u) for u in distinct)), FINISHING_TYPES))
+        most_room = next(filter(could_hold_all, roomiest))
+        return chosen if most_room in chosen else [*chosen, most_room]
 
     def _unpacked_reason(self, instance, containers, config, reached):
         # Asked of the envelope, as the search and the validator ask it: an item too large only

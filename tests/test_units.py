@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 from fractions import Fraction
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -314,7 +317,55 @@ def test_a_measure_past_every_maximum_is_read_in_linear_time_and_stays_past_it(t
     assert _fraction(text) > 10 ** 60
 
 
+@pytest.mark.parametrize("text, ticks", [
+    ("2" + "0" * 63 + "/1" + "0" * 63, 32_000),
+    ("5" + "0" * 64 + "/1" + "0" * 64, 80_000),
+    ("2" + "0" * 70 + "/1" + "0" * 70, 32_000),
+    ("5" + "0" * 64 + "/1" + "0" * 60 + " ticks", 50_000),
+    ("9" + "0" * 59 + "/9" + "0" * 64, 0),
+    ("1 1" + "0" * 70 + "/2" + "0" * 70, 24_000),
+    ("15" + "0" * 70 + "/1" + "0" * 71 + " ticks", 2),
+    ("2" + "0" * 4299 + "/1" + "0" * 4299, 32_000),
+    ("1/1" + "0" * 5000, 0),
+    ("0/1" + "0" * 5000, 0),
+], ids=["64-digits", "65-digits", "71-digits", "longer-numerator", "longer-denominator", "mixed",
+        "tie-to-even", "4300-digits", "vanishing", "zero"])
+def test_a_fraction_with_long_sides_is_read_as_its_value(text, ticks):
+    """Capping each side at 64 digits before the division read 5 mm as 1 mm."""
+    assert Length.parse(text).ticks == ticks
+
+
+@pytest.mark.parametrize("text", ["2" + "0" * 4300 + "/1" + "0" * 4300, "1 1" + "0" * 4300 + "/2" + "0" * 4300],
+                         ids=["fraction", "mixed"])
+def test_a_fraction_with_more_than_4300_digits_on_a_side_is_refused(text):
+    with pytest.raises(InvalidRequestError, match="more than 4300 digits on a side"):
+        Length.parse(text)
+
+
 def test_leading_zeros_are_not_significant_digits():
     assert _fraction("0" * 5000 + "100") == 100
     assert _fraction("0" * 5000 + "100/1") == 100
     assert _fraction("-" + "0" * 5000 + "12.50") == Fraction(-25, 2)
+
+
+@pytest.mark.skipif(not hasattr(sys, "get_int_max_str_digits"), reason="requires configurable integer parsing")
+def test_exact_fractions_do_not_depend_on_the_python_integer_string_limit():
+    code = """
+import sys
+from packvium import Length, pack_from_dict
+
+assert sys.get_int_max_str_digits() == 640
+for digits in (641, 4300):
+    zeros = '0' * (digits - 1)
+    assert Length.parse('2' + zeros + '/1' + zeros).ticks == 32000
+    assert Length.parse('1 1' + zeros + '/2' + zeros).ticks == 24000
+result = pack_from_dict({
+    'items': [{'id': 'item', 'dimensions': {'length': '2' + zeros + '/1' + zeros, 'width': 2, 'height': 2}}],
+    'containers': [{'id': 'box', 'inner_dimensions': {'length': 2, 'width': 2, 'height': 2}}],
+})
+assert not result['unpacked_items']
+assert sys.get_int_max_str_digits() == 640
+"""
+    subprocess.run([sys.executable, "-c", code], check=True,
+                   env={**os.environ, "PYTHONINTMAXSTRDIGITS": "640",
+                        "PYTHONPATH": os.pathsep.join(sys.path)})

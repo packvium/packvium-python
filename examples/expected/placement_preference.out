@@ -1,0 +1,90 @@
+
+==============================================================================
+1. Load from the far wall
+==============================================================================
+As written:
+  truck#1: 6 items, x 600..5400, y 500..1700, z 0..1100 mm
+  left out: 0
+Mirrored along the length, solved, and mirrored back:
+  truck#1: 6 items, x 2400..7200, y 500..1700, z 0..1100 mm
+  left out: 0
+
+  The load now stands against the wall at x = 7200, away from the doors. The locker,
+  the axles, the doors and the stops moved with the mirror and came back with it, and the
+  engine accepted the restored plan against the request as written. For the opposite
+  corner, mirror along the width as well.
+
+  This is where the search starts, not a rule it must obey. An item may still stand off
+  the wall when an axle limit or a stop needs it to.
+
+==============================================================================
+2. Push the load against one wall
+==============================================================================
+As written:
+  hold#1: 9 items, x 0..4400, y 0..2400, z 0..1000 mm
+  left out: 0
+The same hold, as a box whose length may be cut in steps of 100 mm:
+  hold#1: 9 items, x 0..1200, y 0..2400, z 0..2400 mm
+  left out: 0
+
+  Nothing in the default objective asks for a short load. A `made_to_measure` box with its
+  width and height pinned does: the search looks for a short one that holds
+  everything, though it does not prove that none is shorter. The hold itself is not cut:
+  read the reported length as the floor in use.
+
+That load moved as one block to the wall at x = 7200:
+  hold#1: 9 items, x 6000..7200, y 0..2400, z 0..2400 mm
+  left out: 0
+
+  A box cut to measure takes no obstacles, axles or fixed placements. With any of those,
+  use the mirror of section 1.
+
+==============================================================================
+3. Keep an aisle
+==============================================================================
+Only aisle-at-850:
+  aisle-at-850#1: 92 items, x 0..6000, y 0..2050, z 0..2400 mm
+  left out: 28
+Only aisle-at-0:
+  aisle-at-0#1: 120 items, x 0..6000, y 600..2300, z 0..2400 mm
+  left out: 0
+Either:
+  aisle-at-0#1: 120 items, x 0..6000, y 600..2300, z 0..2400 mm
+  left out: 0
+
+  The aisle is 600 mm wide, as high as the hold and as long. In the middle it leaves two
+  strips of 850 mm, along one wall a single strip of 1700. Offer both as box types and the
+  search takes the one that holds more. The aisle is reserved space and nothing else: with
+  `stop_index` and `access_directions` an item still leaves in a straight line through a
+  door, never around a corner along the aisle.
+
+The strip beside the aisle, with its open side as the door:
+  shelf#1: 8 items, x 0..2400, y 0..800, z 0..600 mm
+  left out: 0
+  first stop at y = 0, 400 mm
+
+  When everything must come out through the aisle, leave the aisle out of the box and make
+  the side that faces it an access direction. Nothing for the second stop then stands
+  between the first stop and the aisle.
+
+==============================================================================
+4. Keep 50 mm between pallets, and none at the walls
+==============================================================================
+`clearance` alone, which also keeps 25 mm at the walls, the floor and the ceiling:
+  bay#1: 4 items, x 25..3375, y 25..1225, z 25..1025 mm
+  left out: 8
+The gap between pallets only:
+  bay#1: 12 items, x 0..3700, y 0..1650, z 0..2000 mm
+  left out: 0
+
+  Three pallets of 1200 mm and two gaps of 50 mm are exactly the 3700 mm of the bay, so the
+  outer pallets touch the walls, and the second layer rests on the first.
+
+==============================================================================
+5. When the restored plan is refused
+==============================================================================
+  invalid_fixed_placement: insufficient_support: beam#1: 102400000000000/107520000000000 < 1.000000
+
+  The beam lies across two bases with 50 mm of air between them. The clearance around the
+  bases counted as support while the search ran, and the request asks for full support.
+  The check found it. Lower `minimum_support_ratio`, or keep the gap at zero there.

@@ -7,7 +7,7 @@ Use it to pick the smallest carton for an order, build a pallet, load a shipping
 or load a truck within its axle ratings and delivery-stop order. Every answer comes back as
 coordinates and rotations for each item, with a reason for anything that did not fit.
 
-> **Version 1.14.1: the public API is frozen.** Field names, status codes and the
+> **Version 1.15.0: the public API is frozen.** Field names, status codes and the
 > objective vector do not change without a major version. A minor release can still refuse a
 > request an earlier one accepted, or return a different valid answer, so read
 > [docs/UPGRADING.md](https://github.com/packvium/packvium-python/blob/main/docs/UPGRADING.md) before you upgrade.
@@ -358,6 +358,7 @@ failed you.
 | [`reproducibility.py`](https://github.com/packvium/packvium-python/blob/main/examples/reproducibility.py) | Why a clock-limited search answers differently on a busy machine, how an effort budget fixes it, and how to read `termination`. |
 | [`trucking.py`](https://github.com/packvium/packvium-python/blob/main/examples/trucking.py) | A three-stop delivery van within its axle ratings: loading and unloading order, what the driver can reach at each stop, and the same goods packed without a route. |
 | [`fixed_placements.py`](https://github.com/packvium/packvium-python/blob/main/examples/fixed_placements.py) | A trailer that arrives partly loaded: new pallets packed around the ones already on board, a record of what is on board that cannot be true, and a loaded pallet fixed by quoting its `placement_id`. |
+| [`placement_preference.py`](https://github.com/packvium/packvium-python/blob/main/examples/placement_preference.py) | Where the load should sit, with no field for it: loading from the far wall, one block pushed against a wall, an aisle, and 50 mm between pallets but none at the walls. |
 | [`rebalancing.py`](https://github.com/packvium/packvium-python/blob/main/examples/rebalancing.py) | Two pallets of very different weight evened out after packing, one validated move at a time. |
 | [`shapes.py`](https://github.com/packvium/packvium-python/blob/main/examples/shapes.py) | Items that are not their box: complementary wedges sharing one crate as `convex_hull`, two copies of one wedge that need a signed rotation such as `-L-W+H`, a cushion that compresses under load until the crush limit refuses it, a gusseted bag that holds a layer more than a flat one, and a pouch standing on its `bottom_gusset_depth`, with its `achieved_dimensions` in the standing frame. |
 | [`nested.py`](https://github.com/packvium/packvium-python/blob/main/examples/nested.py) | Units into cartons, cartons onto a pallet, in one call, and `level_beam_width` letting the pallet pick a dearer carton set that packs better. |
@@ -450,7 +451,7 @@ Pick the package for your stack; mixing them in one system is safe.
 | --- | --- | --- |
 | Python: [`packvium`](https://pypi.org/project/packvium/) | `pip install packvium` | [packvium-python](https://github.com/packvium/packvium-python) |
 | PHP: [`packvium/packvium`](https://packagist.org/packages/packvium/packvium) | `composer require packvium/packvium` | [packvium-php](https://github.com/packvium/packvium-php) |
-| Rust: [`packvium`](https://crates.io/crates/packvium) | `packvium = "1.14"` | [packvium-rust](https://github.com/packvium/packvium-rust) |
+| Rust: [`packvium`](https://crates.io/crates/packvium) | `packvium = "1.15"` | [packvium-rust](https://github.com/packvium/packvium-rust) |
 | Node.js: [`@packvium/engine`](https://www.npmjs.com/package/@packvium/engine) | `npm install @packvium/engine` | [packvium-node](https://github.com/packvium/packvium-node) |
 | Browser / WebAssembly: [`@packvium/browser`](https://www.npmjs.com/package/@packvium/browser) | `npm install @packvium/browser` | [packvium-wasm](https://github.com/packvium/packvium-wasm) |
 | PHP FFI bridge: [`packvium/native-bridge`](https://packagist.org/packages/packvium/native-bridge) | `composer require packvium/native-bridge` | [packvium-php-bridge](https://github.com/packvium/packvium-php-bridge) |
@@ -472,7 +473,7 @@ CodeMeta form.
 @software{packvium_python,
   author  = {{Packvium contributors}},
   title   = {Packvium for Python},
-  version = {1.14.1},
+  version = {1.15.0},
   license = {MIT},
   url     = {https://packvium.com}
 }

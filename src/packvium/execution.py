@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional, Sequence
 
-from ._canonical_json import canonical_json
+from ._canonical_json import canonical_json, json_integer
 
 __all__ = [
     "FORMAT",
@@ -107,7 +107,12 @@ def _exact_integer(value: Any, what: str) -> int:
     """A score entry or a coordinate in ticks, refused unless it is an exact integer.
 
     `int()` turned 12.7 into 12 and raised a bare `ValueError` on "12.5", so a malformed
-    result produced either a different reference or an unwrapped error. O(1)."""
+    result produced either a different reference or an unwrapped error. A whole number
+    written as a float (`12.0`) is that integer, because JavaScript cannot tell the two apart
+    once the text is parsed. An integer keeps its value at any size, and
+    `canonical_plan_json` refuses one past 2^53 - 1. O(1)."""
+    if isinstance(value, float) and (whole := json_integer(value)) is not None:
+        return whole
     if isinstance(value, bool) or not isinstance(value, int):
         raise ExecutionPlanError(f"{what} must be an exact integer, got {str(value)!r}")
     return value

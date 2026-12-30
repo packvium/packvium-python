@@ -25,7 +25,7 @@ from ._canonical_json import MAX_EXACT_MAGNITUDE, json_field, json_integer, json
 from ._request_error import InvalidRequestError
 from .flat_bag import BAG_ORIENTATIONS, DEFORMABLE_BOUNDARY_KINDS, GUSSETED_BAG, STANDING
 from .units import LENGTH_UNIT_CODES, WEIGHT_UNIT_CODES, Length, ParsedMeasures, Weight, _unit_key
-from .made_to_measure import box_cost_minor_for
+from .made_to_measure import box_cost_minor_for, box_tare_ticks_for
 from .orientations import CODES, UPRIGHT_CODES, SIGNED_CODE_NEEDS_A_HULL, refusal_reason, vocabulary
 from .bounds import MAX_BOUND_SUM
 from .hull import MAXIMUM_HULL_VERTICES
@@ -215,7 +215,7 @@ def check_request(data: Any) -> ParsedMeasures:
     for index, raw in enumerate(containers):
         _check_container(raw, pointer("containers", index), unit, measures, currency)
     _require_unique_ids(containers, "containers")
-    _total_weight(items, containers, measures)
+    _total_weight(items, containers, unit, measures)
     _total_money(items, containers, unit, measures)
     total_item_units(json_integer(json_field(item, "quantity", 1)) for item in items)
     _total_billed_weight(request.get("configuration") or {}, items, containers, unit, measures)
@@ -575,7 +575,8 @@ def weight_ticks(ticks: int, field: str) -> None:
 
 def total_weight_ticks(item_weights: Iterable[Tuple[int, int]], tares: Iterable[int]) -> None:
     """Every item's weight times its quantity, plus the heaviest tare, against
-    `MAX_WEIGHT_TICKS`: no container's gross weight can pass it. Shared with
+    `MAX_WEIGHT_TICKS`: no container's gross weight can pass it. A made-to-measure container's
+    tare is its largest box's. Shared with
     `request_objects`. O(items + containers)."""
     total = sum(weight * quantity for weight, quantity in item_weights) + max(tares, default=0)
     if total > MAX_WEIGHT_TICKS:
@@ -665,7 +666,7 @@ def _total_billed_weight(configuration: Mapping[str, Any], items: list, containe
         quantity = container.get("quantity")
         return (None if quantity is None else json_integer(quantity),
                 dimensional_weight_ticks(box, json_integer(divisor), length_unit, weight_unit)
-                + weight(container, "tare_weight"))
+                + _heaviest_tare(container, unit, measures))
 
     quantities = [json_integer(json_field(item, "quantity", 1)) for item in items]
     cap = json_field(configuration, "max_containers", None)
@@ -675,12 +676,25 @@ def _total_billed_weight(configuration: Mapping[str, Any], items: list, containe
                         None if cap is None else json_integer(cap))
 
 
-def _total_weight(items: list, containers: list, measures: ParsedMeasures) -> None:
+def _heaviest_tare(container: Mapping[str, Any], unit: str, measures: ParsedMeasures) -> int:
+    """The most one container of this type can weigh empty, in ticks: its declared tare, and with a
+    machine the board of its largest box as well. Every field was admitted above. O(1)."""
+    raw = container.get("tare_weight")
+    declared = 0 if raw is None else measures.read(Weight, raw, "g").ticks
+    machine = container.get("made_to_measure")
+    rate = None if machine is None else machine.get("tare_per_square_metre")
+    if rate is None:
+        return declared
+    return box_tare_ticks_for(measures.read(Weight, rate, "g").ticks, declared,
+                              _ticks(container["inner_dimensions"], unit, measures))
+
+
+def _total_weight(items: list, containers: list, unit: str, measures: ParsedMeasures) -> None:
     def ticks(holder: Mapping[str, Any], name: str) -> int:
         value = holder.get(name)
         return 0 if value is None else measures.read(Weight, value, "g").ticks
     total_weight_ticks(((ticks(item, "weight"), int(json_field(item, "quantity", 1))) for item in items),
-                       (ticks(container, "tare_weight") for container in containers))
+                       (_heaviest_tare(container, unit, measures) for container in containers))
 
 
 def _total_money(items: list, containers: list, unit: str, measures: ParsedMeasures) -> None:

@@ -31,6 +31,45 @@ Pure additions, such as a new optional field or a new example, are left out. Eac
 3. If you store results, keep the version that produced them: some validator checks were
    added in later releases (see 1.10.0 and 1.14.0).
 
+## 1.15.0
+
+No request or result field is added or taken away. Rust gains exported types; no other call changes.
+
+### Refused now, never supported
+
+The engines answered these in different ways before.
+
+| What 1.14.1 did, and what 1.15.0 does | Affects | What to do |
+| --- | --- | --- |
+| **A fraction with more than 4,300 digits on a side,** not counting leading zeros, in a measure. Python, Java, .NET and Go could not read it exactly. 1.15.0 refuses it as `wrong_type`. | PHP, Rust, JavaScript | Shorten the fraction. |
+| **A made-to-measure box whose largest cut weighs too much.** Its tare, its board and the items together may not pass `2^63 - 1` weight ticks. Python and JavaScript answered; the other engines stopped with an error of their own. 1.15.0 refuses it with `above_maximum` at `/items`, or at `/containers` when the boxes of a billing objective pass it together. | All engines | Correct `tare_per_square_metre`. A box of one cubic metre reaches the limit near 190,000 tonnes of board per square metre. |
+| **Commerce: `{}` where a list belongs, or `[]` where an object belongs.** | Java | Send the kind the document asks for. |
+
+### Answered differently
+
+- A request whose `effort_budget` ran out with units left can place more of them, in more containers.
+  The result still says `effort_limit_reached`. Without a budget nothing changes.
+- Rust fills a made-to-measure box as the other engines do when the budget is small.
+- `top_load` in answers of Rust's block solver is the weight a piece bears. It was zero.
+- A fraction with more than 64 digits on a side is read as its value in Python, Java, .NET and Go.
+- Rust says `axle_overloaded` for a light item beside a very heavy tare, where it said
+  `no_feasible_placement`.
+- Commerce in Java: an object keyed `"0"` to `"n-1"` no longer equals a list in a policy predicate,
+  and `in` looks at its keys.
+- Commerce in PHP and Java: U+2028 and U+2029 are written literally in the canonical JSON, so a
+  stored result that holds one has other bytes and another hash. Java writes an empty object as `{}`.
+
+### Accepted now
+
+- `12.0` for a whole number in an execution plan, within plus or minus `2^53 - 1`. JavaScript
+  already read it.
+- Commerce in PHP and Java: zones named `"0"` to `"n-1"`, an accessorial with a numeric id, a context
+  field named `"0"`. PHP cannot tell such an object from a list, so it reads a list there too;
+  [COMMERCE-API.md](COMMERCE-API.md) has the details.
+- Commerce in Python, .NET and Go: `null` for `tariffs`, `policy_rules` or `catalogs`, which reads as
+  absent.
+- .NET: a made-to-measure box heavier than half the weight limit.
+
 ## 1.14.1
 
 A patch: no request or result field and no call is added or taken away. `validate` reports one new
@@ -98,7 +137,7 @@ These were outside the schema or the documented type. Fix the request.
 
 | What 1.13.0 did, and what 1.14.0 does | Affects | What to do |
 | --- | --- | --- |
-| **A seed that is not an integer.** `7.5`, `"7"` and `true` were packed by Python, PHP and JavaScript (Python and PHP read them as 7, 7 and 1). 1.14 refuses them with `wrong_type`, `must be an integer`, at `/configuration/seed`. `7.0` is 7 and `null` is the default 42, as before. | All engines | Send the integer you meant. |
+| **A seed that is not an integer.** `7.5`, `"7"` and `true` were packed by Python, PHP and JavaScript (Python and PHP read them as 7, 7 and 1). 1.14 refuses them with `wrong_type`, `must be an integer`, at `/configuration/seed`. `7.0` is 7 and `null` is the default 42, as before, except in Rust, which read `7.0` as 42 (see "Answered differently"). | All engines | Send the integer you meant. |
 | **A tag list that is not a list of strings.** `items[].tags`, `items[].incompatible_tags`, `items[].eligible_container_tags` and `containers[].tags`. 1.13 packed `"tags": 5` in JavaScript (Rust did too, read from its source) but failed in Python (`TypeError`) and PHP, and packed `"tags": "ab"` in Python. Python, PHP and JavaScript all packed `"tags": {"a": 1}` and `"tags": [1]`. 1.14 refuses a non-list with `wrong_type`, `must be a list`, at the field, and a non-string entry with `wrong_type`, `must be a string`, at the entry (`/items/0/tags/0`). `null` is the default and `""` is a tag. The typed Python call refuses a non-string entry too. | All engines | Send each tag as a string, `"101"` where you sent `101`. Use the same spelling on the item and on the container. |
 | **A list written as an object keyed `"0"`, `"1"`, ….** PHP's JSON entry point read `{"0": "LWH"}` as a list and packed `items`, `allowed_rotations`, `access_directions` and tag lists written so. Python and JavaScript already refused them. 1.14 refuses it in PHP with `wrong_type`, `must be a list`. A PHP array you decode yourself cannot tell the two apart and is read as before. | PHP | Send a JSON array. |
 | **An integer literal of 309 digits or more.** 1.13 answered a 400-digit `quantity` with `above_maximum` in Python but `wrong_type` in PHP and JavaScript, stopped Python's `python -m packvium` with a `ValueError` at 5,000 digits, and failed Rust with a parse error (read from its source). 1.14 refuses it by sign, `above_maximum` or `below_minimum`, at its field in every engine, however long. `1e999` is still `wrong_type`. A literal in a field no rule reads, such as `metadata`, packs. | All engines | Nothing, unless you sent one by accident. |
@@ -114,6 +153,7 @@ These were outside the schema or the documented type. Fix the request.
 
 | What changed | Affects | What to do |
 | --- | --- | --- |
+| A seed written as a whole number with a decimal point, `7.0`, is 7 in the Rust engine, as it always was in the others. Rust 1.13 packed with the default 42 and echoed 42. | Rust, and the native packages built on it | Send `42` to keep the old orders, or nothing. The native packages were not re-run for this page. |
 | Under `lowest_cost` a request with several box types can be answered by two cheaper boxes where 1.13 chose one dear one: two plans are built and the cheaper one kept. In replay 6, 1.13 opens `dear#1` (cost 1000) and 1.14 opens `cheap#1` and `cheap#2` (cost 200), in Python, PHP and JavaScript. | All engines | Expect different, valid and no costlier answers. |
 | Under `quality`, the block start runs on all the time left and the starts after it share what it leaves, so a loaded host stops losing items to an even time slice. No answer under an effort budget changes. | Python, PHP, Java, .NET, Go | Expect different, valid answers. Not re-run for this page. |
 | With more container types than a 64-bit total of their quantities can hold, Java and Go summed the stock past `2^63 - 1` and packed nothing; they now cap the sum and answer as the other engines. | Java, Go | Nothing. Not re-run for this page. |
@@ -134,7 +174,7 @@ Each of these failed or was refused in 1.13 and works in 1.14. Nothing to do.
 | JavaScript's `validate` accepts the fallback's own result when a weight or score is a `BigInt`. It threw `TypeError: Do not know how to serialize a BigInt`. | JavaScript fallback |
 | Java's `ResultValidator.validate(Object, Object)` reads `Integer`, `Short`, `Byte`, `Double` and `Float`. They threw `ClassCastException`. | Java |
 | A metric or an event payload number past `2^53 - 1` is admitted, as in 1.13, and compared by exact value, so the float `2.0 ** 53` is below the integer `2**53 + 1`: the one-box score `3628738960000000000` works as a `CandidateResult` metric, as `objective_score` of an `alternative_chosen` event, as an `int` and as a `float`. Infinities are admitted. | All engines (an integer past the range is exact in Python, PHP and JavaScript, where the metric type carries it; Rust, Java, .NET and Go hold a metric as a `double`) |
-| A non-number metric in PHP is again the plain `\InvalidArgumentException`, "test on profile fast: metric 'cost' is not a number", from `CandidateResult::__construct` and `Pareto::dominates`, so the 1.13 catch still catches it. A `NaN` stays `NonFiniteMetricException`. | PHP |
+| A non-number metric in PHP is again the plain `\InvalidArgumentException`, so the 1.13 catch still catches it. For a bad `cost` metric, the constructor reports "test on profile fast: metric 'cost' is not a number" for that test and profile. `Pareto::dominates` uses "left candidate" or "right candidate" as the prefix. A `NaN` stays `NonFiniteMetricException`. | PHP |
 
 ### Python object API of the intelligence modules
 
@@ -376,7 +416,7 @@ assert migrate_seed(2**64 + 1) == 1
 | Change | Affects | What to do |
 | --- | --- | --- |
 | Money has one ceiling, `9007199254740991` minor units. A rate table whose top bracket passes it is `above_maximum` at `/containers/<n>/rate_table`, a quote past it is refused, and so is a revision whose cut box is priced past it. | All engines | Keep amounts under the ceiling. |
-| `RatingRejection::AmountOutOfRange` is now `AmountAboveCeiling(i128)`. | Rust | Update your match arms. |
+| `RatingRejection` gains `AmountAboveCeiling(i128)`. | Rust | Add the arm, or a wildcard. |
 | The measure grammar is stricter. `1e2`, `_`, non-ASCII digits, `.5`, `5.`, `0x64` and spelled-out units (`100 millimeters`) are `wrong_type`, `must be a measure`. At most 18 decimal places are allowed. | All engines | Send plain decimals or fractions with unit codes. |
 | A `hull_vertices` list longer than 32 points is `above_maximum`, `must have at most 32 vertices`. | All engines | Simplify the hull. |
 | Equally ranked container types open in code-point order of their ids. Policy citations and error lists use the same order. | PHP, JavaScript fallback | Do not rely on the old order. |

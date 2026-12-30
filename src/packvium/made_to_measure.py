@@ -108,9 +108,14 @@ def box_cost_minor(spec: MadeToMeasure, fee_minor: int, sides: Triple) -> int:
     return box_cost_minor_for(spec.cost_per_square_metre_minor, fee_minor, sides)
 
 
+def box_tare_ticks_for(rate: int, declared_tare: int, sides: Triple) -> int:
+    """A box's weight: the declared tare plus its board at `rate` ticks per square metre, rounded
+    up. Weight grows with every side, so the machine maximum bounds every box it cuts."""
+    return declared_tare + per_square_metre(rate, surface_area(sides))
+
+
 def box_tare_ticks(spec: MadeToMeasure, declared_tare: int, sides: Triple) -> int:
-    """The fabricated box's weight: the declared tare plus its board, rounded up."""
-    return declared_tare + per_square_metre(spec.tare_per_square_metre, surface_area(sides))
+    return box_tare_ticks_for(spec.tare_per_square_metre, declared_tare, sides)
 
 
 def icbrt_ceil(value: int) -> int:

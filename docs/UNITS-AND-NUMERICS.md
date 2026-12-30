@@ -33,6 +33,16 @@ A unit suffix is matched ignoring ASCII case (`100 MM`, `1 KG`). Nothing else is
 `must be a measure`. Until 1.11 each language's own number parser decided these edge cases,
 and the engines disagreed.
 
+`pack` reads a fraction exactly up to 4,300 digits on a side, not counting leading zeros (1.15.0).
+Python reads those sides in bounded chunks, so the result is independent of the interpreter's
+integer-string conversion limit.
+A longer one is `wrong_type`, `must be a measure`. Two sides whose lengths differ by more than 40
+digits need no such limit: the value is past every maximum or rounds to no tick, in every unit, and
+gets that answer. PHP gives `must be a measure` for any text of some 50,000 characters or more that
+ends in a unit. The result validators have readers of their own, and Rust's refuses a fraction
+past 128-bit arithmetic. Until 1.15.0 Python, Java, .NET and Go capped each side
+at `10^64` before dividing and read 5 mm written with 65 digits a side as 1 mm.
+
 ## Weight
 
 One weight tick is `1/8 microgram`. That keeps the common metric units, and the international
@@ -151,6 +161,13 @@ A weight is at most `2^63 - 1` ticks (about 1.15 million tonnes). So is every it
 times its quantity plus the heaviest container tare, so no container's payload or gross weight
 can pass a signed 64-bit integer, which is how Rust and PHP add them. Past either limit, the
 request is `invalid_request` / `above_maximum`, at the weight or at `/items`.
+
+A made-to-measure container counts at its largest box: `tare_weight` plus
+`tare_per_square_metre` over that box's inner surface (3). The billed weight below
+reads the same tare. No shipment comes near it: a box of one cubic metre reaches the ceiling with
+about 190,000 tonnes of board per square metre. Until 1.15.0 the sum read only the declared
+`tare_weight`, and past the ceiling Python and JavaScript answered while the other five stopped,
+each in its own words.
 
 A weight written as a JSON number past `2^53 - 1` is `invalid_value`. JavaScript has already
 rounded such a number before any engine code reads it, so a weight that large must be written

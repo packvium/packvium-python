@@ -46,7 +46,7 @@ TIERS: dict[str, int] = {
                      # The outcome ledger's value objects: revisions and the intelligence surface
                      # both record into it, and it imports nothing of the chain.
                      "outcomes"), DOMAIN),
-    **dict.fromkeys(("constraints", "bounds", "packing_sequence", "solvers", "extensions",
+    **dict.fromkeys(("constraints", "bounds", "packing_sequence", "block_beam", "solvers", "extensions",
                      "validation", "result_validation", "fixed_placements", "policy", "rebalance",
                      "request_errors", "request_objects"), ALGORITHMS),
     "packer": PACKER,

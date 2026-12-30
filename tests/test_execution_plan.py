@@ -407,6 +407,17 @@ def test_a_coordinate_that_is_not_an_exact_integer_is_refused(ticks):
         placement_reference(0, placement)
 
 
+def test_a_whole_float_is_read_as_that_integer_and_a_wide_integer_is_refused_only_when_written():
+    """`12.0` is 12, as JavaScript reads it; the builder keeps an exact integer of any
+    size, and the canonical document refuses one past 2^53 - 1."""
+    score = build_execution_plan({}, {"status": "feasible", "score": [12.0]})["facts"]["score"]
+    assert score == [12] and type(score[0]) is int
+    wide = build_execution_plan({}, {"status": "feasible", "score": [2**53]})
+    assert wide["facts"]["score"] == [2**53]
+    with pytest.raises(ValueError, match="beyond what every engine holds exactly"):
+        canonical_plan_json(wide)
+
+
 @pytest.mark.parametrize("score", ["12", 5, {"a": 1}])
 def test_a_score_that_is_not_a_list_is_refused_not_iterated(score):
     """"12" read as [1, 2] and 5 raised a bare TypeError."""

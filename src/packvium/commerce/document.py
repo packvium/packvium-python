@@ -160,9 +160,9 @@ def load_document(document: Any) -> CommerceDocument:
     payload = _mapping(document, "document")
     _keys(payload, "document", (), ("tariffs", "policy_rules", "catalogs"))
     return CommerceDocument(
-        carriers=_load_tariffs(payload.get("tariffs", ())),
-        policies=_load_policy_rules(payload.get("policy_rules", ())),
-        catalogs=_load_catalogs(payload.get("catalogs", ())),
+        carriers=_load_tariffs(_default(payload, "tariffs", ())),
+        policies=_load_policy_rules(_default(payload, "policy_rules", ())),
+        catalogs=_load_catalogs(_default(payload, "catalogs", ())),
     )
 
 

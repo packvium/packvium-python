@@ -47,14 +47,15 @@ def _fraction(value: int | str | Decimal | Fraction) -> Fraction:
     negative = text.startswith("-")
     mixed = re.fullmatch(r"[+-]?([0-9]+)\s+([0-9]+)\s*/\s*([0-9]+)", text, re.ASCII)
     if mixed:
-        whole, numerator, denominator = map(_digits, mixed.groups())
+        whole = _digits(mixed.group(1))
+        numerator, denominator = _fraction_sides(mixed.group(2), mixed.group(3))
         # The sign comes from the written text, not from the value of the whole part, so
         # "-0 1/2" is minus one half rather than plus one half.
         magnitude = whole * denominator + numerator
         return Fraction(-magnitude if negative else magnitude, denominator)
     simple = re.fullmatch(r"[+-]?([0-9]+)\s*/\s*([0-9]+)", text, re.ASCII)
     if simple:
-        numerator, denominator = map(_digits, simple.groups())
+        numerator, denominator = _fraction_sides(simple.group(1), simple.group(2))
         return Fraction(-numerator if negative else numerator, denominator)
     # ASCII digits only: `\d` alone also matches fullwidth and Arabic-Indic digits, which the
     # other engines refuse. No exponent form (`1e3000000` would cost seconds before any range
@@ -88,6 +89,46 @@ def _digits(text: str) -> int:
     if len(significant) > _SIGNIFICANT_DIGITS:
         return 10 ** _SIGNIFICANT_DIGITS
     return int(significant or "0")
+
+
+#: The longest side of a fraction read exactly across the request readers.
+_MAX_FRACTION_DIGITS = 4300
+
+#: Sides whose lengths differ by more digits than this name a value past every maximum, or one
+#: that rounds to no tick, in every unit: the largest multiplier has ten digits.
+_DECISIVE_DIGIT_GAP = 40
+
+
+def _fraction_sides(numerator: str, denominator: str) -> Tuple[int, int]:
+    """The two sides of a written fraction, whose quotient is the value's own.
+
+    `_digits` caps a number, and a quotient of two capped numbers is not the capped quotient:
+    2 mm over 71 digits a side read as 1 mm. O(len) but for the exact sides, which are bounded.
+    """
+    top, bottom = numerator.lstrip("0"), denominator.lstrip("0")
+    if not top or not bottom or max(len(top), len(bottom)) <= _SIGNIFICANT_DIGITS:
+        return _digits(top), _digits(bottom)
+    gap = len(top) - len(bottom)
+    if abs(gap) > _DECISIVE_DIGIT_GAP:
+        return (10 ** _SIGNIFICANT_DIGITS, 1) if gap > 0 else (1, 10 ** _SIGNIFICANT_DIGITS)
+    if max(len(top), len(bottom)) > _MAX_FRACTION_DIGITS:
+        raise refused("wrong_type", f"a fraction has more than {_MAX_FRACTION_DIGITS} digits on a side")
+    return _exact_digits(top), _exact_digits(bottom)
+
+
+def _exact_digits(text: str) -> int:
+    """Convert a bounded run of ASCII digits without depending on Python's string limit."""
+    # 640 is the smallest nonzero limit Python accepts. Long conversions have at most seven
+    # chunks per fraction side.
+    chunk_size = 640
+    if len(text) <= chunk_size:
+        return int(text)
+    base = 10 ** chunk_size
+    first = len(text) % chunk_size or chunk_size
+    value = int(text[:first])
+    for offset in range(first, len(text), chunk_size):
+        value = value * base + int(text[offset:offset + chunk_size])
+    return value
 
 
 def _unit_key(unit: object) -> str | None:

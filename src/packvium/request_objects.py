@@ -21,7 +21,7 @@ from .config import PackingConfig
 from .fixed_placements import FixedPlacementError, orientation_rule, require_orientation, require_placement_id
 from .flat_bag import DEFORMABLE_BOUNDARY_KINDS
 from .geometry import Point, Rotation, ShapeType
-from .made_to_measure import MadeToMeasure, as_triple, box_cost_minor_for
+from .made_to_measure import MadeToMeasure, as_triple, box_cost_minor_for, box_tare_ticks
 from .models import Container, FixedPlacement, Item, RateTable
 from .request_errors import (BAG_EXCLUSIONS, BILLING_OBJECTIVES, billable_box, dimensional_weight_ticks, ITEM_TAG_LISTS, InvalidRequestError, _integer, _one_of,
                              _ratio, _set_beside_a_bag, _stacking_group_name, box_ticks,
@@ -59,7 +59,7 @@ def check_objects(items: Sequence[Item], containers: Sequence[Container], config
     _require_unique_ids(containers, "containers")
     _check_routes_beside_pallets(items, containers)
     total_weight_ticks(((item.weight.ticks, item.quantity) for item in items),
-                       (container.tare_weight.ticks for container in containers))
+                       (_heaviest_tare(container) for container in containers))
     total_money_minor(sum(item.quantity for item in items),
                       (_container_money(container) for container in containers))
     total_item_units(item.quantity for item in items)
@@ -84,12 +84,18 @@ def _check_billed_weight(items: Sequence[Item], containers: Sequence[Container],
         return (container.quantity,
                 dimensional_weight_ticks(box, divisor, config.dimensional_weight_length_unit,
                                          config.dimensional_weight_weight_unit)
-                + container.tare_weight.ticks)
+                + _heaviest_tare(container))
 
     total_billed_weight(sum(item.quantity for item in items),
                         sum(item.weight.ticks * item.quantity for item in items),
                         (billed(container) for container in containers),
                         config.max_containers)
+
+
+def _heaviest_tare(container: Container) -> int:
+    """The declared tare, or with a machine its largest box's, as the JSON rules read it."""
+    declared, machine = container.tare_weight.ticks, container.made_to_measure
+    return declared if machine is None else box_tare_ticks(machine, declared, as_triple(container.inner_dimensions))
 
 
 def _container_money(container: Container) -> tuple[Optional[int], int, int]:

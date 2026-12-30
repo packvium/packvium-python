@@ -178,7 +178,12 @@ may carry only `tariffs`.
 - A facility override names its `kind` (`item` / `carton` / `pallet`) explicitly rather
   than leaving it to be inferred from which fields the payload happens to carry.
 - An omitted optional field and an explicit JSON `null` mean the same thing: absent.
-  Writing `"minimum_charge_minor": null` is exactly writing nothing.
+  Writing `"minimum_charge_minor": null` is exactly writing nothing. The three top-level
+  sections follow the same rule: `"tariffs": null` is a document without tariffs. Until 1.15.0
+  Python, .NET and Go refused it.
+- A zone, an accessorial id, any other id and a context field may spell a number. `"0"` and
+  `"5"` are strings like any other, and `"05"` is not `"5"`. Until 1.15.0 PHP and Java refused a
+  tariff whose zones were `"0"` to `"n-1"` and an accessorial with a numeric id.
 - Every integer is exact.
   - Dimensions, an item's `weight_g`, `max_payload_g`, `max_stack_height_mm` and
     `dimensional_weight_divisor` must be positive.
@@ -446,10 +451,18 @@ their existing rule-pool storage.
   An unrecognised scope or operator fails document admission rather than being
   silently ignored. That is the guarantee `domain/policy/model.py` already makes.
 - PHP's array boundary cannot recover the object/list distinction erased by an
-  associative JSON decoder. `{}` and `[]`, or an object with consecutive numeric
-  keys, can become the same PHP array. Portable object-valued predicates should use
-  nonempty objects with nonnumeric string keys. This limitation does not affect
-  list ordering or ordinary string-key object comparisons.
+  associative JSON decoder. `{}` and `[]`, or an object with the keys `"0"` to `"n-1"` in
+  that order, can become the same PHP array. In PHP only:
+  - a predicate value or a context entry of that form is compared and searched as a list;
+    portable object-valued predicates should use nonempty objects with nonnumeric keys;
+  - a list where the zones or `request.context` belong is read as an object with the keys
+    `"0"` to `"n-1"`, because refusing it would refuse the valid object with it. Every other
+    language refuses the list with `expected an object`;
+  - `{}`, and an object with those keys, passes where a list belongs, and `[]` where an object
+    belongs.
+
+  List ordering and ordinary string-key object comparisons are not affected. Java had the
+  same limitation until 1.15.0.
 - A JSON number with a fractional part is refused in every commerce field. A whole number
   written as a float (`1.0`) reads as that integer in all four engines, because
   JavaScript cannot tell it from `1` (`JSON.parse` gives the same `Number`), and the other
